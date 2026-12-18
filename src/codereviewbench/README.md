@@ -167,7 +167,9 @@ after 30 seconds without output. Failures identify the stage and log location.
 `--sanity-per-project 0` omits the pilot. There is no score-based pilot cutoff.
 Generated configs and `plan.json` record the resolved settings. The launchers run
 sanity on both sides, then full repetition 1 on both, followed by repetitions 2
-and 3. Failed/incomplete jobs are rejected; successful runs produce micro scores,
+and 3. Each summary checks the original PR URLs and the Harbor trial names
+against the planned set. Duplicate trials, missing tasks and substitutions
+invalidate the comparison. Successful runs produce micro scores,
 mean ± sample SEM and the required range-overlap check. Result directories are
 separate from adapter code. Record actual API costs and response model IDs when
 running; no live parity or live oracle acceptance is claimed yet.
@@ -203,7 +205,9 @@ only its required README and task instruction Markdown; draft PR notes are remov
 Verifier code, ground truth and oracle files are outside the agent build context.
 The unprivileged agent cannot change the source files. Its output is data, never
 executed by the verifier. Links, FIFOs/devices, invalid JSON, oversized files and
-invalid candidate lists are rejected. Missing/invalid submissions become empty
+invalid candidate lists are rejected. Both paths read the same bounded JSON
+bytes with Python's JSON decoder, including UTF-8 with a BOM, UTF-16 and
+UTF-32. Missing/invalid submissions become empty
 reviews with the actual PR's false negatives. Agent-created reward files do not
 influence the separate verifier. No host repository, Docker socket or provider
 credentials are intentionally mounted into the agent environment.

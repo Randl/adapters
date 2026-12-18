@@ -139,9 +139,8 @@ class CodeReviewBenchAdapter:
                 (target / "tests" / name).write_bytes(
                     files["offline/code_review_benchmark/" + name]
                 )
-            shutil.copyfile(
-                PACKAGE / "judge_client.py", target / "tests/judge_client.py"
-            )
+            for name in ("judge_client.py", "submission.py"):
+                shutil.copyfile(PACKAGE / name, target / "tests" / name)
             (target / "tests/score_profiles.py").write_bytes(
                 files["offline/analysis/score_profiles.py"]
             )

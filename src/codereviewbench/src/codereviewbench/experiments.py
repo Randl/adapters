@@ -27,6 +27,7 @@ from .adapter import (
 )
 from .judge_client import parse_temperature
 from .metric import aggregate
+from .submission import load_submission
 
 JUDGE = "anthropic/claude-sonnet-4-5-20250929"
 TOOL = "harbor-terminus"
@@ -282,16 +283,31 @@ def runtime_config(
     return output
 
 
-def trials(job: Path) -> list[tuple[Path, dict]]:
-    results = [
+def checked_trials(
+    job: Path, expected: set[str], n_tasks: int | None = None
+) -> list[tuple[Path, dict]]:
+    rows = [
         (p.parent, json.loads(p.read_text())) for p in sorted(job.glob("*/result.json"))
     ]
-    if not results:
+    if not rows:
         raise ValueError(f"No trials in {job}")
-    for path, result in results:
+    for path, result in rows:
         if result.get("exception_info"):
             raise ValueError(f"Infrastructure/agent failure: {path}")
-    return results
+    actual = {result["task_name"].split("/")[-1] for _, result in rows}
+    if len(rows) != len(actual):
+        raise ValueError(f"Duplicate trials in {job}")
+    # Standalone inference can sample a subset. Paired summaries always require
+    # the exact planned set, regardless of the job's own configuration.
+    if n_tasks and n_tasks < len(expected):
+        if len(actual) != n_tasks or not actual <= expected:
+            raise ValueError(f"Invalid sample in {job}")
+    elif actual != expected:
+        raise ValueError(
+            f"Unexpected tasks in {job}: missing {sorted(expected - actual)}, "
+            f"unexpected {sorted(actual - expected)}"
+        )
+    return rows
 
 
 def run_logged(command: list[str], *, cwd: Path, env: dict, log_path: Path) -> None:
@@ -369,33 +385,17 @@ def upstream(
     else:
         if job is None:
             raise ValueError("--job is required without --oracle")
-        for path, result in trials(job):
+        dataset = json.loads((job / "config.json").read_text())["datasets"][0]
+        expected = set(dataset.get("task_names") or by_name)
+        for path, result in checked_trials(job, expected, dataset.get("n_tasks")):
             name = result["task_name"].split("/")[-1]
             url = by_name[name]["url"]
-            if url in submissions:
-                raise ValueError(f"Duplicate trial: {name}")
-            artifact = path / "artifacts/workspace/review.json"
             try:
-                if artifact.is_symlink() or artifact.stat().st_size > 1_000_000:
-                    raise ValueError("Invalid artifact")
-                values = json.loads(artifact.read_text())
-                if (
-                    not isinstance(values, list)
-                    or len(values) > 500
-                    or artifact.stat().st_size > 1_000_000
-                    or any(not isinstance(x, str) or not x.strip() for x in values)
-                ):
-                    values = []
-            except (OSError, ValueError, UnicodeError):
-                values = []
-            submissions[url] = values
-        job_config = json.loads((job / "config.json").read_text())
-        expected = job_config["datasets"][0].get("task_names") or list(by_name)
-        expected_count = min(
-            job_config["datasets"][0].get("n_tasks") or 50, len(expected)
-        )
-        if len(submissions) != expected_count:
-            raise ValueError("Incomplete original inference run")
+                submissions[url] = load_submission(
+                    path / "artifacts/workspace/review.json"
+                )
+            except (OSError, UnicodeError, ValueError):
+                submissions[url] = []
     model_dir = output / "results" / judge_model.replace("/", "_")
     write_json(
         output / "results/benchmark_data.json",
@@ -474,25 +474,18 @@ def upstream(
         )
 
 
-def harbor_score(job: Path, expected: int) -> float:
-    rows = trials(job)
-    if len(rows) != expected or len({r["task_name"] for _, r in rows}) != expected:
-        raise ValueError("Incomplete/duplicate Harbor trials")
+def harbor_scores(job: Path, expected: set[str]) -> dict[str, float]:
+    rows = checked_trials(job, expected)
     return aggregate(
         [json.loads((path / "verifier/reward.json").read_text()) for path, _ in rows]
-    )["core_f2"]
+    )
 
 
 def summarize_oracle(output: Path) -> None:
     original = json.loads((output / "original-oracle/scores.json").read_text())
     job = output / "jobs/harbor-oracle"
-    harbor_score(job, 50)  # Reject failed, incomplete or duplicate trials first.
-    harbor = aggregate(
-        [
-            json.loads((path / "verifier/reward.json").read_text())
-            for path, _ in trials(job)
-        ]
-    )
+    plan = json.loads((output / "plan.json").read_text())
+    harbor = harbor_scores(job, set(plan["task_ids"]))
     accepted = all(
         original[p]["fbeta"] == 1.0 and harbor[f"{p}_f2"] == 1.0
         for p in ("strict", "core", "all")
@@ -516,16 +509,27 @@ def summarize(output: Path, sanity: bool) -> None:
         if sanity
         else [f"run{i}" for i in range(1, plan["runs_per_side"] + 1)]
     )
-    original = [
-        json.loads((output / f"original-{s}/scores.json").read_text())["core"]["fbeta"]
-        for s in stages
-    ]
-    harbor = [
-        harbor_score(
-            output / f"jobs/harbor-{s}", len(plan["sanity_ids"]) if sanity else 50
+    expected = (
+        {"codereviewbench-" + task_id for task_id in plan["sanity_ids"]}
+        if sanity
+        else set(plan["task_ids"])
+    )
+    manifest = json.loads((PACKAGE / "prs.json").read_text())
+    by_name = {"codereviewbench-" + row["id"]: row["url"] for row in manifest}
+    expected_urls = {by_name[name] for name in expected}
+    original = []
+    harbor = []
+    for stage in stages:
+        directory = output / f"original-{stage}"
+        data = json.loads((directory / "results/benchmark_data.json").read_text())
+        if set(data) != expected_urls:
+            raise ValueError(f"Original tasks differ from the plan for {stage}")
+        original.append(
+            json.loads((directory / "scores.json").read_text())["core"]["fbeta"]
         )
-        for s in stages
-    ]
+        harbor.append(
+            harbor_scores(output / f"jobs/harbor-{stage}", expected)["core_f2"]
+        )
     result = {"original_runs": original, "harbor_runs": harbor}
     if sanity:
         write_json(output / "sanity-summary.json", result)

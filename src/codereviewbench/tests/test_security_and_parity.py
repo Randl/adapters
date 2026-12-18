@@ -15,7 +15,15 @@ import pytest
 import yaml
 
 from codereviewbench.adapter import PACKAGE, CodeReviewBenchAdapter, sanity_ids
-from codereviewbench.experiments import prepare, run_logged, runtime_config, upstream
+from codereviewbench.experiments import (
+    TOOL,
+    prepare,
+    run_logged,
+    runtime_config,
+    summarize,
+    upstream,
+    write_json,
+)
 from codereviewbench.metric import aggregate
 
 
@@ -432,3 +440,106 @@ def test_recorded_leaderboard_scoring_matches_upstream(source):
         ):
             assert actual[f"{profile}_{metric}"] == pytest.approx(expected[original])
     assert actual["core_f2"] == pytest.approx(325 / 810)
+
+
+def test_collector_and_verifier_agree_on_artifacts(
+    source, verifier, tmp_path, monkeypatch
+):
+    records = json.loads((PACKAGE / "prs.json").read_text())
+    job = tmp_path / "job"
+    data = [
+        '["café"]'.encode(enc) for enc in ("utf-8", "utf-8-sig", "utf-16", "utf-32")
+    ]
+    data.extend(
+        [
+            b"[",
+            b'[" "]',
+            b'["ok", 1]',
+            json.dumps(["x"] * 501).encode(),
+            b" " * 1_000_001,
+        ]
+    )
+    names = ["codereviewbench-" + r["id"] for r in records[: len(data)]]
+    write_json(job / "config.json", {"datasets": [{"task_names": names}]})
+    expected = {}
+    for i, (name, payload) in enumerate(zip(names, data)):
+        trial = job / str(i)
+        write_json(trial / "result.json", {"task_name": "dataset/" + name})
+        artifact = trial / "artifacts/workspace/review.json"
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(payload)
+        if i < 4:
+            assert verifier.load_submission(artifact) == ["café"]
+            candidates = [{"text": "café", "source": "inline"}]
+        else:
+            with pytest.raises(ValueError):
+                verifier.load_submission(artifact)
+            candidates = []
+        expected[records[i]["url"]] = {TOOL: candidates}
+
+    def stop_before_judging(*args, **kwargs):
+        raise RuntimeError("stop before judging")
+
+    monkeypatch.setattr("codereviewbench.experiments.run_logged", stop_before_judging)
+    output = tmp_path / "upstream"
+    with pytest.raises(RuntimeError, match="stop before judging"):
+        upstream(source, output, job, False, judge_model="dummy")
+    assert (
+        json.loads((output / "results/dummy/candidates.json").read_text()) == expected
+    )
+
+    # A different manifest PR is still invalid for this job.
+    write_json(
+        job / "0/result.json", {"task_name": "codereviewbench-" + records[-1]["id"]}
+    )
+    with pytest.raises(ValueError, match="Unexpected tasks"):
+        upstream(source, tmp_path / "wrong", job, False)
+
+
+@pytest.mark.parametrize("sanity", [True, False])
+def test_summary_checks_both_sides_against_plan(tmp_path, sanity):
+    records = json.loads((PACKAGE / "prs.json").read_text())
+    urls = {"codereviewbench-" + r["id"]: r["url"] for r in records}
+    pilot = sanity_ids()
+    names = ["codereviewbench-" + task for task in pilot] if sanity else list(urls)
+    write_json(
+        tmp_path / "plan.json",
+        {"sanity_ids": pilot, "task_ids": list(urls), "runs_per_side": 2},
+    )
+    rewards = {
+        f"{p}_{k}": int(k == "tp")
+        for p in ("strict", "core", "all")
+        for k in ("tp", "fp", "fn")
+    }
+    stages = ["sanity"] if sanity else ["run1", "run2"]
+    for stage in stages:
+        original = tmp_path / f"original-{stage}"
+        data = original / "results/benchmark_data.json"
+        write_json(data, {urls[name]: {} for name in names})
+        write_json(original / "scores.json", {"core": {"fbeta": 1.0}})
+        job = tmp_path / f"jobs/harbor-{stage}"
+        for i, name in enumerate(reversed(names)):
+            trial = job / str(i)
+            write_json(trial / "result.json", {"task_name": "dataset/" + name})
+            write_json(trial / "verifier/reward.json", rewards)
+
+    summary = tmp_path / ("sanity-summary.json" if sanity else "parity-summary.json")
+    other = next((name for name in urls if name not in names), "unknown")
+    first = job / "0/result.json"
+    write_json(first, {"task_name": other})
+    with pytest.raises(ValueError, match="Unexpected tasks"):
+        summarize(tmp_path, sanity)
+    write_json(first, {"task_name": names[0]})
+    with pytest.raises(ValueError, match="Duplicate trials"):
+        summarize(tmp_path, sanity)
+    first.unlink()
+    with pytest.raises(ValueError, match="Unexpected tasks"):
+        summarize(tmp_path, sanity)
+    write_json(first, {"task_name": names[-1]})
+    write_json(data, {urls.get(name, "unknown"): {} for name in [*names[:-1], other]})
+    with pytest.raises(ValueError, match="Original tasks differ"):
+        summarize(tmp_path, sanity)
+    assert not summary.exists()
+    write_json(data, {urls[name]: {} for name in names})
+    summarize(tmp_path, sanity)
+    assert json.loads(summary.read_text())["harbor_runs"] == [1.0] * len(stages)
