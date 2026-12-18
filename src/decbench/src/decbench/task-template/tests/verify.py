@@ -15,6 +15,7 @@ from decbench.utils import binfmt
 from decbench.utils.cfg import (
     best_source_by_name,
     extract_cfgs_from_source,
+    is_degenerate_source_cfg,
     resolved_source_for_binary,
 )
 from decbench.utils.dwarf_policy import dwarf_follow_abstract_origin
@@ -56,6 +57,12 @@ def score(
             best_source_by_name(parsed),
             function_owners=owners,
         )
+        reference = source.get(function.name)
+        if reference is None or is_degenerate_source_cfg(reference):
+            raise RuntimeError(
+                f"Missing or degenerate private source CFG for "
+                f"{problem['binary']}:{function.name}"
+            )
     # Parser/import failures are infrastructure failures, not zero scores.
     import rust_joern
 

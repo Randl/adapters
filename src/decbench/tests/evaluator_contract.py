@@ -5,8 +5,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from decbench.utils import binfmt
+from networkx import DiGraph
 
 spec = importlib.util.spec_from_file_location("verifier", sys.argv[1])
 assert spec is not None and spec.loader is not None
@@ -47,4 +49,27 @@ with tempfile.TemporaryDirectory() as directory:
         _, reward = verifier.score(problem, code, binary, root / "absent.json", sources)
         assert reward["union"] == 0
         assert all(reward[f"{name}_measured"] == 1 for name in problem["measurable"])
-print("Pinned evaluator contract passed: exact, fenced, changed, empty and malformed C")
+
+    # Keep a valid, nonempty source tree but remove the requested definition.
+    (sources / "target.c").write_text("int unrelated(void) { return 1; }\n")
+
+    def expect_invalid_reference():
+        try:
+            verifier.score(problem, correct, binary, root / "absent.json", sources)
+        except RuntimeError as error:
+            assert "private source CFG for target:target" in str(error)
+        else:
+            raise AssertionError("Scored a measurable task without a reference CFG")
+
+    expect_invalid_reference()
+    with patch.object(
+        verifier, "resolved_source_for_binary", return_value={"target": DiGraph()}
+    ):
+        expect_invalid_reference()
+
+    problem["measurable"]["ged"] = False
+    _, reward = verifier.score(problem, correct, binary, root / "absent.json", sources)
+    assert reward["ged_measured"] == reward["ged_perfect"] == 0
+    assert reward["type_match_perfect"] == reward["byte_match_perfect"] == 1
+
+print("Pinned evaluator contract passed for submissions and private reference CFGs")

@@ -131,7 +131,9 @@ docker run --rm --network none -v "$PWD/tests:/contracts:ro" IMAGE \
 ```
 
 It checks exact/fenced C, a changed computation, and empty/malformed C against
-the pinned evaluator. Run from src/decbench after building the private image.
+the pinned evaluator. For GED-measurable tasks a missing or degenerate private
+target CFG stops verification without a reward. An invalid candidate remains a
+measured miss. Run from src/decbench after building the private image.
 
 Local validation from this independent project:
 
