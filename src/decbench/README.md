@@ -72,8 +72,12 @@ uv run decbench --output-dir ../../datasets/decbench --limit 1
 
 Standard flags: --output-dir, --limit, --overwrite, --task-ids ID [ID ...].
 Unknown IDs and negative limits are rejected. Existing tasks are skipped without
---overwrite. Default output is datasets/decbench relative to invocation directory;
-use ../../datasets/decbench from the project to match the repo-root run config.
+--overwrite. The generator builds each task in a temporary directory and moves
+it into place only after all files are ready. If generation fails, retry the
+same command. A failed rebuild leaves the previous task in place.
+
+The default output is datasets/decbench relative to the invocation directory.
+Use ../../datasets/decbench from the project to match the repo-root run config.
 
 ## Comparison with Original Benchmark (Parity)
 

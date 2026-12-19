@@ -1,6 +1,7 @@
 import json
 import subprocess
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -91,6 +92,76 @@ def test_generation_strips_debug_and_keeps_references_private(tmp_path, dataset)
     before = (task / "task.toml").read_bytes()
     DecBenchAdapter(output, data_dir=dataset, overwrite=True).run()
     assert before == (task / "task.toml").read_bytes()
+
+
+def test_failed_strip_leaves_task_retryable(tmp_path, dataset, monkeypatch):
+    output = tmp_path / "tasks"
+    adapter = DecBenchAdapter(output, data_dir=dataset)
+
+    def fail_strip(command, **kwargs):
+        assert command[0] == "objcopy"
+        raise subprocess.CalledProcessError(1, command)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", fail_strip)
+        with pytest.raises(subprocess.CalledProcessError):
+            adapter.run()
+    assert not list(output.iterdir())
+
+    adapter.run()
+    (task,) = output.iterdir()
+    assert (task / "environment/target.bin").is_file()
+    assert json.loads((task / "tests/problem.json").read_text())["task_id"] == task.name
+
+
+def test_overwrite_waits_for_complete_replacement(tmp_path, dataset):
+    output = tmp_path / "tasks"
+    DecBenchAdapter(output, data_dir=dataset).run()
+    (task,) = output.iterdir()
+    marker = task / "previous"
+    marker.write_text("original")
+    DecBenchAdapter(output, data_dir=dataset).run()
+    assert marker.read_text() == "original"
+
+    oracle = tmp_path / "oracle"
+    oracle.mkdir()
+    adapter = DecBenchAdapter(
+        output, data_dir=dataset, overwrite=True, oracle_dir=oracle
+    )
+
+    # The optional oracle is copied last, after all other task files are written.
+    with pytest.raises(FileNotFoundError):
+        adapter.run()
+    assert list(output.iterdir()) == [task]
+    assert marker.read_text() == "original"
+
+    (oracle / f"{task.name}.c").write_text("int target(int x) { return x + 1; }")
+    adapter.run()
+    assert list(output.iterdir()) == [task]
+    assert not marker.exists()
+    assert (task / "solution/decompiled.c").read_bytes() == (
+        oracle / f"{task.name}.c"
+    ).read_bytes()
+
+
+def test_failed_publish_restores_previous_task(tmp_path, dataset, monkeypatch):
+    output = tmp_path / "tasks"
+    DecBenchAdapter(output, data_dir=dataset).run()
+    (task,) = output.iterdir()
+    marker = task / "previous"
+    marker.touch()
+    rename = Path.rename
+
+    def fail_new_task(path, destination):
+        if destination == task and not (path / "previous").exists():
+            raise OSError("publish failed")
+        return rename(path, destination)
+
+    monkeypatch.setattr(Path, "rename", fail_new_task)
+    with pytest.raises(OSError, match="publish failed"):
+        DecBenchAdapter(output, data_dir=dataset, overwrite=True).run()
+    assert list(output.iterdir()) == [task]
+    assert marker.exists()
 
 
 def test_checksum_and_selection(tmp_path, dataset):

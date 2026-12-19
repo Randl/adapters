@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 from elftools.elf.elffile import ELFFile
@@ -51,6 +53,32 @@ def function_address(binary: Path, name: str) -> int:
             raise ValueError(f"No DWARF definition for {name}")
         # Upstream name_to_addr resolves ambiguous definitions to the lowest PC.
         return min(matches)
+
+
+@contextmanager
+def _staged_task(target: Path, *, overwrite: bool) -> Generator[Path, None, None]:
+    """Publish a complete task by renaming it on the same filesystem."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(dir=target.parent, prefix=".decbench-"))
+    staged = work / "new"
+    previous = work / "previous"
+    published = False
+    try:
+        yield staged
+        if target.exists():
+            if not overwrite:
+                return
+            if target.is_symlink() or not target.is_dir():
+                raise ValueError(f"Expected a task directory at {target}")
+            # A rename cannot directly replace a nonempty directory.
+            target.rename(previous)
+        staged.rename(target)
+        published = True
+    finally:
+        if not published and previous.exists():
+            # If restoration itself fails, leave the backup available for recovery.
+            previous.rename(target)
+        shutil.rmtree(work)
 
 
 class DecBenchAdapter:
@@ -125,55 +153,59 @@ class DecBenchAdapter:
             if hashlib.sha256(original.read_bytes()).hexdigest() != binary["sha256"]:
                 raise ValueError(f"Binary checksum mismatch: {binary['binary_path']}")
             address = function_address(original, function)
-            if target.exists():
-                shutil.rmtree(target)
-            shutil.copytree(
-                TEMPLATE, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
-            )
-            shutil.copyfile(original, target / "tests/original.bin")
-            with original.open("rb") as stream:
-                machine = (
-                    ELFFile(stream)["e_machine"]
-                    if stream.read(4) == b"\x7fELF"
-                    else "PE"
+            with _staged_task(target, overwrite=self.overwrite) as staged:
+                shutil.copytree(
+                    TEMPLATE,
+                    staged,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
                 )
-            stripper = "arm-none-eabi-objcopy" if machine == "EM_ARM" else "objcopy"
-            subprocess.run(
-                [
-                    stripper,
-                    "--strip-all",
-                    str(original),
-                    str(target / "environment/target.bin"),
-                ],
-                check=True,
-            )
-            for source in manifest["projects"][binary["project"]]["sources"]:
-                destination = target / "tests/sources" / Path(source).name
-                destination.parent.mkdir(exist_ok=True)
-                shutil.copyfile(self.source(source), destination)
-            (target / "environment/target.bin").chmod(0o444)
-            info = {
-                "task_id": task_id,
-                "function": function,
-                "address": address,
-                "project": binary["project"],
-                "opt": binary["opt"],
-                "binary": binary["binary"],
-                "measurable": eligibility[
-                    (binary["project"], binary["opt"], binary["binary"], function)
-                ],
-                "dataset_revision": REVISION,
-                "upstream_revision": UPSTREAM,
-            }
-            (target / "tests/problem.json").write_text(json.dumps(info, indent=2))
-            prompt = (TEMPLATE / "instruction.md").read_text()
-            prompt = prompt.replace("{function}", function).replace(
-                "{address}", hex(address)
-            )
-            (target / "instruction.md").write_text(prompt)
-            config = (TEMPLATE / "task.toml").read_text().replace("{task_id}", task_id)
-            (target / "task.toml").write_text(config)
-            if self.oracle_dir is not None:
-                shutil.copyfile(
-                    self.oracle_dir / f"{task_id}.c", target / "solution/decompiled.c"
+                shutil.copyfile(original, staged / "tests/original.bin")
+                with original.open("rb") as stream:
+                    machine = (
+                        ELFFile(stream)["e_machine"]
+                        if stream.read(4) == b"\x7fELF"
+                        else "PE"
+                    )
+                stripper = "arm-none-eabi-objcopy" if machine == "EM_ARM" else "objcopy"
+                subprocess.run(
+                    [
+                        stripper,
+                        "--strip-all",
+                        str(original),
+                        str(staged / "environment/target.bin"),
+                    ],
+                    check=True,
                 )
+                for source in manifest["projects"][binary["project"]]["sources"]:
+                    destination = staged / "tests/sources" / Path(source).name
+                    destination.parent.mkdir(exist_ok=True)
+                    shutil.copyfile(self.source(source), destination)
+                (staged / "environment/target.bin").chmod(0o444)
+                info = {
+                    "task_id": task_id,
+                    "function": function,
+                    "address": address,
+                    "project": binary["project"],
+                    "opt": binary["opt"],
+                    "binary": binary["binary"],
+                    "measurable": eligibility[
+                        (binary["project"], binary["opt"], binary["binary"], function)
+                    ],
+                    "dataset_revision": REVISION,
+                    "upstream_revision": UPSTREAM,
+                }
+                (staged / "tests/problem.json").write_text(json.dumps(info, indent=2))
+                prompt = (TEMPLATE / "instruction.md").read_text()
+                prompt = prompt.replace("{function}", function).replace(
+                    "{address}", hex(address)
+                )
+                (staged / "instruction.md").write_text(prompt)
+                config = (
+                    (TEMPLATE / "task.toml").read_text().replace("{task_id}", task_id)
+                )
+                (staged / "task.toml").write_text(config)
+                if self.oracle_dir is not None:
+                    shutil.copyfile(
+                        self.oracle_dir / f"{task_id}.c",
+                        staged / "solution/decompiled.c",
+                    )
