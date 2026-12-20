@@ -233,6 +233,56 @@ class VerifierTests(unittest.TestCase):
                 self.assertIn("Verifier warning:", result.stderr)
                 self.assertEqual(self.reward.read_text().strip(), str(int(success)))
 
+    def test_gym_reserves_exact_ids_before_matching_truncated_parameters(self):
+        # getmoto__moto-5701 lists "[file another]" as "[file".
+        base = "tests/test_s3/test_s3.py::test_get_object_versions_with_prefix"
+        script = (
+            TEMPLATES["swegym"]
+            .read_text()
+            .replace("{test_commands}", "export LOG_FILE")
+        )
+        log = self.root / "test.log"
+        siblings = ["[file]", "[file+else]", "[file&another]"]
+        for required, regressions, passed, failed, success in [
+            ([], siblings + ["[file"], siblings, [], False),
+            ([], siblings + ["[file"], siblings + ["[file another]"], [], True),
+            (["[file"], [], ["[file+else]"], [], False),
+            (["[file"], [], ["[file another]"], ["[file+else]"], True),
+            (["[file"], [], ["[file another]"], ["[file another]"], False),
+            (["[file"], ["[file another]"], ["[file another]"], [], False),
+            (
+                ["[file"],
+                ["[file another]"],
+                ["[file another]", "[file other]"],
+                [],
+                True,
+            ),
+            (["[file"], ["[file another"], ["[file another case]"], [], False),
+            (["[file"], ["[zurück]"], ["[file another]", r"[zur\xfcck]"], [], True),
+            (
+                ["[file"],
+                ["[file another"],
+                ["[file another case]", "[file other]"],
+                [],
+                True,
+            ),
+        ]:
+            with self.subTest(
+                required=required, regressions=regressions, passed=passed, failed=failed
+            ):
+                config = {
+                    "FAIL_TO_PASS": [base + p for p in required],
+                    "PASS_TO_PASS": [base + p for p in regressions],
+                }
+                (self.tests / "config.json").write_text(json.dumps(config))
+                log.write_text(
+                    ">>>>> Applied Patch (pred)\n"
+                    + "".join(f"PASSED {base}{p}\n" for p in passed)
+                    + "".join(f"FAILED {base}{p}\n" for p in failed)
+                )
+                self.run_script(script, success, LOG_FILE=str(log))
+                self.assertEqual(self.reward.read_text().strip(), str(int(success)))
+
     def test_pro_requires_fresh_unambiguous_results(self):
         script = TEMPLATES["swebenchpro"].read_text()
         (self.tests / "run_script.sh").write_text('exit "$RUN_STATUS"\n')

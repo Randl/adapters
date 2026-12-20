@@ -60,41 +60,33 @@ failed_matches = re.findall(r"(\d+) failed", log_content)
 passed_count = sum(int(m) for m in passed_matches) if passed_matches else 0
 failed_count = sum(int(m) for m in failed_matches) if failed_matches else 0
 
-# Helper function to check if a test matches (exact or fuzzy for truncated names)
-def test_matches(expected_test, actual_tests):
-    """Check if expected_test is in actual_tests, with fuzzy matching for truncated names."""
-    # Exact match first
-    if expected_test in actual_tests:
-        return True
-    
-    # Check if this is a truncated parametrized test (has '[' but doesn't end with ']')
-    if '[' in expected_test and not expected_test.endswith(']'):
-        # Try fuzzy matching: find tests that start with the truncated name
-        # e.g., "test[no" should match "test[no args]"
-        for actual_test in actual_tests:
-            if actual_test.startswith(expected_test):
-                return True
-    
-    # Check if expected test contains non-ASCII (Unicode) - these might have encoding issues
-    try:
-        expected_test.encode('ascii')
-    except UnicodeEncodeError:
-        # Unicode test - try matching by test function name without parameters
-        # e.g., "test_func[unicode💩]" matches if we find "test_func" passed
-        base_name = expected_test.split('[')[0] if '[' in expected_test else expected_test
-        for actual_test in actual_tests:
-            actual_base = actual_test.split('[')[0] if '[' in actual_test else actual_test
-            if base_name == actual_base:
-                return True
-    
-    return False
+# Reserve exact results across both lists before resolving shortened IDs.
+# A result reported as both passed and failed cannot satisfy a requirement.
+required = fail_to_pass | pass_to_pass
+reported = passed_tests | failed_tests
+confirmed = (required & passed_tests) - failed_tests
+remaining = reported - required
 
-# Require positive evidence for every named test, including regressions.
-def confirmed_pass(test):
-    return test_matches(test, passed_tests) and not test_matches(test, failed_tests)
+# Resolve more specific prefixes first and use each result at most once.
+unmatched = required - reported
+truncated = {test for test in unmatched if '[' in test and not test.endswith(']')}
+encoded = {test for test in unmatched - truncated if not test.isascii()}
+for test in sorted(truncated, key=len, reverse=True) + sorted(encoded):
+    if test in truncated:
+        # SWE-Gym truncates at whitespace. "[file" can mean "[file another]",
+        # but must never match "[file]" or "[file+else]".
+        matches = re.compile(re.escape(test) + r"\s").match
+        candidates = {name for name in remaining if matches(name)}
+    else:
+        # Use the broader Unicode fallback only after all prefix matches.
+        base = test.partition('[')[0]
+        candidates = {name for name in remaining if name.partition('[')[0] == base}
+    if candidates and candidates.isdisjoint(failed_tests):
+        confirmed.add(test)
+        remaining.remove(min(candidates))
 
-fail_to_pass_passed = all(confirmed_pass(test) for test in fail_to_pass)
-pass_to_pass_ok = all(confirmed_pass(test) for test in pass_to_pass)
+fail_to_pass_passed = fail_to_pass <= confirmed
+pass_to_pass_ok = pass_to_pass <= confirmed
 
 # Check for "no tests ran"
 no_tests = "no tests ran" in log_content.lower() or (passed_count == 0 and failed_count == 0 and not passed_tests and not failed_tests and patch_applied)
