@@ -19,6 +19,7 @@ def load_submission(path: Path) -> list[str]:
     values = json.loads(payload)
     if not isinstance(values, list) or len(values) > 500:
         raise ValueError("Expected at most 500 review candidates")
-    if any(not isinstance(v, str) or not v.strip() for v in values):
-        raise ValueError("Candidates must be nonempty strings")
-    return values
+    if any(not isinstance(v, str) for v in values):
+        raise ValueError("Candidates must be strings")
+    # Match get_candidates in the pinned upstream judge without rewriting text.
+    return [v for v in values if v]

@@ -50,7 +50,7 @@ The dataset is not published. After acceptance, use the assigned registry ID wit
 
 ### Using Job Configurations
 
-Install Harbor separately: `uv tool install harbor==0.24.0`. From the repository root:
+Install Harbor separately: `uv tool install 'harbor>=0.30.0'`. From the repository root:
 
 ```bash
 harbor run -c src/codereviewbench/codereviewbench-oracle.yaml
@@ -71,6 +71,8 @@ receive identical settings.
 harbor trial start -p datasets/codereviewbench/TASK_ID -a oracle
 harbor trial start -p datasets/codereviewbench/TASK_ID \
   -a terminus-2 -m anthropic/claude-sonnet-5-5 --effort medium
+harbor trial start -p datasets/codereviewbench/TASK_ID -a claude-code -m anthropic/claude-sonnet-4-5
+harbor trial start -p datasets/codereviewbench/TASK_ID -a codex -m openai/gpt-5
 ```
 
 ## Usage: Create Task Directories
@@ -152,13 +154,20 @@ uv run python -m codereviewbench.experiments prepare \
   --source-dir /tmp/crb-upstream \
   --tasks-dir ../../datasets/codereviewbench \
   --config codereviewbench-parity.yaml \
-  --runs 3 --sanity-per-project 2 --harbor-version 0.24.0 \
+  --runs 3 --sanity-per-project 2 \
   --output-dir /tmp/crb-experiments
 
 # Separate experiments; both use the real upstream LLM judge.
 bash /tmp/crb-experiments/run-oracle.sh
 bash /tmp/crb-experiments/run-parity.sh
 ```
+
+For CLI parity, replace the entire agent entry in the input YAML with
+`{name: codex, model_name: openai/gpt-5}` or
+`{name: claude-code, model_name: anthropic/claude-sonnet-4-5}`.
+Prepare each agent separately. Preparation records the installed Harbor version
+(or the exact version supplied by `--harbor-version`). Both launchers require
+that version throughout the experiment.
 
 Preparation makes no API calls and refuses to overwrite an experiment folder.
 Launchers print preflight checks and numbered stages. Upstream judge output is
@@ -189,12 +198,16 @@ all 50 oracle submissions locally, but cannot establish live judge acceptance.
 
 ## Notes & Caveats
 
-MIT benchmark code; PR sources retain their project licenses. Image builds need
-network access to fetch the exact commits and OS packages. **Agent execution has
-no network access**, including no model API exception. The host agent process
-calls the solver API; the private verifier can contact only its judge endpoint.
-Installed CLI agents that require internet from inside the task container are
-incompatible with this policy; use a host-driven agent such as Terminus 2.
+MIT benchmark code; PR sources retain their project licenses. Image builds and CLI installation need
+network access. Use Docker with Harbor's dynamic egress controller. During
+execution the unprivileged reviewer has an empty allowlist. Harbor adds the
+configured inference host for installed API-key agents. For OAuth, Bedrock,
+Vertex or other routes, pass the full required host list via
+`--allow-agent-host`, which replaces automatic host detection.
+Terminus 2 runs inference on
+the host. GitHub and other internet destinations remain blocked during review.
+Only the separate verifier receives judge credentials and its allowlist
+contains only the judge endpoint.
 
 Multi-stage builds copy only tracked PR-head files and the review diff into the
 final image. There are no Git objects, remotes, refs, reflogs, alternate checkouts
@@ -207,10 +220,11 @@ The unprivileged agent cannot change the source files. Its output is data, never
 executed by the verifier. Links, FIFOs/devices, invalid JSON, oversized files and
 invalid candidate lists are rejected. Both paths read the same bounded JSON
 bytes with Python's JSON decoder, including UTF-8 with a BOM, UTF-16 and
-UTF-32. Missing/invalid submissions become empty
+UTF-32. Empty strings are removed after type and count checks, following
+upstream candidate extraction. Other strings are preserved verbatim.
+Missing/invalid submissions become empty
 reviews with the actual PR's false negatives. Agent-created reward files do not
-influence the separate verifier. No host repository, Docker socket or provider
-credentials are intentionally mounted into the agent environment.
+influence the separate verifier. No host repository, Docker socket or judge credentials are mounted into the agent environment.
 
 **Residual cheating risks:** upstream's LLM judge consumes free-form candidates,
 so prompt injection and broad speculative claims remain possible attacks on the
@@ -229,8 +243,8 @@ difference is explicit and applies symmetrically.
 
 ## Installation / Prerequisites
 
-Python 3.11+, uv, Docker and external Harbor 0.24.0 with separate-verifier and
-network-policy support. Run `uv sync` in this adapter's independent project.
+Python 3.12+, uv, Docker and external Harbor 0.30.0+ with separate-verifier and
+network-policy support. Linux Docker needs a kernel with `CONFIG_NFT_FIB_INET`. Run `uv sync` in this adapter's independent project.
 The dev group includes dependencies for running upstream's unchanged CLIs.
 
 ```bash
@@ -242,7 +256,10 @@ uv run ty check
 python3 scripts/validate_adapter.py codereviewbench
 ```
 
-The runtime isolation probe can be run in a built image with:
+Run the probe during the Harbor agent phase in a disposable trial. For a CLI
+pass `--inference-host api.openai.com` or `--inference-host api.anthropic.com`
+as appropriate. It checks TLS connectivity without invoking a model and writes
+an empty review. The standalone offline image check is:
 
 ```bash
 docker run --rm --network none -i --entrypoint python IMAGE \

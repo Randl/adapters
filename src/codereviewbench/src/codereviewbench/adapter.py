@@ -77,8 +77,8 @@ class CodeReviewBenchAdapter:
             )
         if split not in {"full", "parity", "sanity"}:
             raise ValueError("Unknown split")
-        if limit is not None and limit < 0:
-            raise ValueError("--limit must be nonnegative")
+        if limit is not None and limit < 1:
+            raise ValueError("--limit must be positive")
 
     def run(self) -> None:
         records = json.loads((PACKAGE / "prs.json").read_text())

@@ -59,8 +59,9 @@ def test_manifest_and_unknown_ids(tmp_path):
     assert all(len(r["base"]) == len(r["head"]) == 40 for r in manifest)
     with pytest.raises(ValueError):
         CodeReviewBenchAdapter(tmp_path, task_ids=["unknown"]).run()
-    with pytest.raises(ValueError):
-        CodeReviewBenchAdapter(tmp_path, limit=-1)
+    for limit in (0, -1):
+        with pytest.raises(ValueError):
+            CodeReviewBenchAdapter(tmp_path, limit=limit)
 
 
 def verifier(generated, monkeypatch):

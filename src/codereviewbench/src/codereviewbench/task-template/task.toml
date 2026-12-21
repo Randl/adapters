@@ -11,6 +11,9 @@ base_commit = "{base}"
 head_commit = "{head}"
 
 [agent]
+user = "reviewer"
+network_mode = "allowlist"
+allowed_hosts = []
 timeout_sec = 1800
 
 [environment]
@@ -18,7 +21,7 @@ build_timeout_sec = 1800
 cpus = 2
 memory_mb = 4096
 storage_mb = 20480
-network_mode = "no-network"
+network_mode = "public"
 
 [verifier]
 timeout_sec = 1800
@@ -33,6 +36,8 @@ JUDGE_BASE_URL = {judge_base_url}
 JUDGE_TEMPERATURE = {judge_temperature}
 
 [verifier.environment]
+network_mode = "allowlist"
+allowed_hosts = [{judge_host}]
 build_timeout_sec = 600
 cpus = 1
 memory_mb = 2048

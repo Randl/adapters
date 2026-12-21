@@ -1,9 +1,5 @@
 services:
   main:
-    # Enforce an empty network namespace, independently of Harbor's TCP proxy.
-    # Host-driven agents call model APIs outside this container.
-    network_mode: none
-    cap_drop:
-      - ALL
+    # Let Harbor attach its phase-aware egress controller.
     security_opt:
       - no-new-privileges:true

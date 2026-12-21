@@ -18,6 +18,7 @@ from codereviewbench.adapter import PACKAGE, CodeReviewBenchAdapter, sanity_ids
 from codereviewbench.experiments import (
     TOOL,
     prepare,
+    resolve_harbor_version,
     run_logged,
     runtime_config,
     summarize,
@@ -73,7 +74,13 @@ def test_sources_are_pinned_and_dirty_source_rejected(source, tmp_path):
 def test_isolation_and_experiment_settings(tasks, source, tmp_path):
     for task in tasks.iterdir():
         config = tomllib.loads((task / "task.toml").read_text())
-        assert config["environment"]["network_mode"] == "no-network"
+        assert config["environment"]["network_mode"] == "public"
+        assert config["agent"]["network_mode"] == "allowlist"
+        assert config["agent"]["allowed_hosts"] == []
+        assert config["agent"]["user"] == "reviewer"
+        assert config["verifier"]["environment"]["allowed_hosts"] == [
+            "api.withmartian.com"
+        ]
         assert config["verifier"]["environment_mode"] == "separate"
         assert config["verifier"]["allowed_hosts"] == ["api.withmartian.com"]
         assert set(config["verifier"]["env"]) == {
@@ -87,7 +94,10 @@ def test_isolation_and_experiment_settings(tasks, source, tmp_path):
             "docker-compose.yaml",
         }
         compose = yaml.safe_load((task / "environment/docker-compose.yaml").read_text())
-        assert compose["services"]["main"]["network_mode"] == "none"
+        assert (
+            not {"networks", "network_mode", "cap_drop"}
+            & compose["services"]["main"].keys()
+        )
         assert json.loads((task / "solution/review.json").read_text()) == [
             c["comment"]
             for c in json.loads((task / "tests/problem.json").read_text())[
@@ -96,7 +106,13 @@ def test_isolation_and_experiment_settings(tasks, source, tmp_path):
         ]
     assert len(sanity_ids()) == 10
     output = tmp_path / "experiments"
-    prepare(tasks, source, output, PACKAGE.parents[1] / "codereviewbench-parity.yaml")
+    prepare(
+        tasks,
+        source,
+        output,
+        PACKAGE.parents[1] / "codereviewbench-parity.yaml",
+        harbor_version="0.30.0",
+    )
     for stage in ("sanity", "run1", "run2", "run3"):
         original = yaml.safe_load((output / f"original-{stage}.yaml").read_text())
         harbor = yaml.safe_load((output / f"harbor-{stage}.yaml").read_text())
@@ -172,7 +188,13 @@ def test_upstream_output_is_visible_and_saved(tmp_path, capsys, exit_code):
 
 def test_launcher_reports_preflight_and_stage_failures(tasks, source, tmp_path):
     output = tmp_path / "prepared"
-    prepare(tasks, source, output, PACKAGE.parents[1] / "codereviewbench-parity.yaml")
+    prepare(
+        tasks,
+        source,
+        output,
+        PACKAGE.parents[1] / "codereviewbench-parity.yaml",
+        harbor_version="0.30.0",
+    )
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     harbor = bin_dir / "harbor"
@@ -185,8 +207,8 @@ def test_launcher_reports_preflight_and_stage_failures(tasks, source, tmp_path):
         JUDGE_TEMPERATURE="default",
     )
     for version, expected in (
-        ("wrong", "Expected Harbor 0.24.0; found wrong"),
-        ("0.24.0", "original-sanity failed (exit 7"),
+        ("wrong", "Expected Harbor 0.30.0; found wrong"),
+        ("0.30.0", "original-sanity failed (exit 7"),
     ):
         harbor.write_text(
             f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo {version}; else exit 7; fi\n'
@@ -203,7 +225,7 @@ def test_launcher_reports_preflight_and_stage_failures(tasks, source, tmp_path):
         assert "Checking credentials" in result.stdout
         assert expected in result.stderr
         assert "Completed." not in result.stdout
-        if version == "0.24.0":
+        if version == "0.30.0":
             assert "Judge model: gpt-6-luna" in result.stdout
             assert "Judge endpoint: https://api.openai.com/v1" in result.stdout
     run = next((output / "runs").iterdir())
@@ -219,7 +241,7 @@ def test_launcher_reports_preflight_and_stage_failures(tasks, source, tmp_path):
         task = tomllib.loads(task_path.read_text())
         assert task["verifier"]["env"] == judge
         assert task["verifier"]["allowed_hosts"] == ["api.openai.com"]
-        assert task["environment"]["network_mode"] == "no-network"
+        assert task["agent"]["network_mode"] == "allowlist"
     # Defaults in the prepared experiment remain intact for subsequent launches.
     assert (
         json.loads((output / "plan.json").read_text())["judge"]["JUDGE_MODEL"]
@@ -229,7 +251,13 @@ def test_launcher_reports_preflight_and_stage_failures(tasks, source, tmp_path):
 
 def test_runtime_preserves_exact_url_and_separates_results(tasks, source, tmp_path):
     output = tmp_path / "prepared"
-    prepare(tasks, source, output, PACKAGE.parents[1] / "codereviewbench-parity.yaml")
+    prepare(
+        tasks,
+        source,
+        output,
+        PACKAGE.parents[1] / "codereviewbench-parity.yaml",
+        harbor_version="0.30.0",
+    )
     first = runtime_config(output, source, "custom/model", "https://api.openai.com/")
     second = runtime_config(output, source, "custom/model", "https://api.openai.com/")
     assert first != second
@@ -326,7 +354,7 @@ def test_submission_links_devices_fifos_and_limits(verifier, tmp_path):
     with pytest.raises(ValueError):
         verifier.load_submission(target)
     target.unlink()
-    for content in ("{}", '[""]', '["x", 1]', "[" + '"x",' * 500 + '"x"]'):
+    for content in ("{}", '["x", 1]', "[" + '"x",' * 500 + '"x"]'):
         target.write_text(content)
         with pytest.raises(ValueError):
             verifier.load_submission(target)
@@ -357,7 +385,15 @@ def test_configurable_parameters_reach_both_sides(tasks, source, tmp_path):
     config_path = tmp_path / "custom.yaml"
     config_path.write_text(yaml.safe_dump(config))
     output = tmp_path / "custom-experiment"
-    prepare(tasks, source, output, config_path, runs=2, sanity_per_project=1)
+    prepare(
+        tasks,
+        source,
+        output,
+        config_path,
+        runs=2,
+        sanity_per_project=1,
+        harbor_version="0.30.0",
+    )
     for side in ("original", "harbor"):
         actual = yaml.safe_load((output / f"{side}-sanity.yaml").read_text())
         assert actual["agents"] == config["agents"]
@@ -450,10 +486,11 @@ def test_collector_and_verifier_agree_on_artifacts(
     data = [
         '["café"]'.encode(enc) for enc in ("utf-8", "utf-8-sig", "utf-16", "utf-32")
     ]
+    data.append('["café", ""]'.encode())
     data.extend(
         [
             b"[",
-            b'[" "]',
+            b"[null]",
             b'["ok", 1]',
             json.dumps(["x"] * 501).encode(),
             b" " * 1_000_001,
@@ -468,7 +505,7 @@ def test_collector_and_verifier_agree_on_artifacts(
         artifact = trial / "artifacts/workspace/review.json"
         artifact.parent.mkdir(parents=True)
         artifact.write_bytes(payload)
-        if i < 4:
+        if i < 5:
             assert verifier.load_submission(artifact) == ["café"]
             candidates = [{"text": "café", "source": "inline"}]
         else:
@@ -543,3 +580,25 @@ def test_summary_checks_both_sides_against_plan(tmp_path, sanity):
     write_json(data, {urls[name]: {} for name in names})
     summarize(tmp_path, sanity)
     assert json.loads(summary.read_text())["harbor_runs"] == [1.0] * len(stages)
+
+
+def test_harbor_version_selection(monkeypatch):
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "0.31.2\n")
+    assert resolve_harbor_version(None) == "0.31.2"
+    assert resolve_harbor_version("0.30.0") == "0.30.0"
+    with pytest.raises(ValueError, match="require Harbor"):
+        resolve_harbor_version("0.29.0")
+
+
+def test_empty_candidates_match_upstream(tmp_path):
+    from codereviewbench.submission import load_submission
+
+    path = tmp_path / "review.json"
+    path.write_text('["", "bug", " ", ""]')
+    assert load_submission(path) == ["bug", " "]
+    path.write_text('[""]')
+    assert load_submission(path) == []
+    for invalid in (["bug", None], [""] * 501):
+        path.write_text(json.dumps(invalid))
+        with pytest.raises(ValueError):
+            load_submission(path)

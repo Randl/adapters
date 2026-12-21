@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
+from packaging.version import Version
 
 from .adapter import (
     PACKAGE,
@@ -45,6 +46,21 @@ def source_files(source: Path) -> dict[str, bytes]:
     return files
 
 
+def resolve_harbor_version(requested: str | None) -> str:
+    if requested is None:
+        try:
+            requested = subprocess.check_output(
+                ["harbor", "--version"], text=True
+            ).strip()
+        except FileNotFoundError as error:
+            raise ValueError(
+                "Install Harbor >=0.30.0 or pass --harbor-version"
+            ) from error
+    if Version(requested) < Version("0.30.0"):
+        raise ValueError("Experiments require Harbor >=0.30.0")
+    return requested
+
+
 def prepare(
     tasks: Path,
     source: Path,
@@ -52,9 +68,10 @@ def prepare(
     config: Path,
     runs: int = 3,
     sanity_per_project: int = 2,
-    harbor_version: str = "0.24.0",
+    harbor_version: str | None = None,
 ) -> None:
     """Write reviewable configs and sequential launchers; make no model calls."""
+    harbor_version = resolve_harbor_version(harbor_version)
     source_files(source)
     records = json.loads((PACKAGE / "prs.json").read_text())
     expected = {"codereviewbench-" + r["id"] for r in records}
@@ -567,7 +584,10 @@ def main() -> None:
     parser.add_argument(
         "--sanity-per-project", type=int, default=2, help="0 disables sanity runs"
     )
-    parser.add_argument("--harbor-version", default="0.24.0")
+    parser.add_argument(
+        "--harbor-version",
+        help="Exact version for this experiment (default: installed Harbor)",
+    )
     parser.add_argument("--judge-model", default=JUDGE)
     parser.add_argument("--judge-base-url", default="https://api.withmartian.com/v1")
     parser.add_argument(
