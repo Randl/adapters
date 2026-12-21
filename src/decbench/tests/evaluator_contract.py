@@ -10,6 +10,7 @@ from unittest.mock import patch
 from decbench.utils import binfmt
 from networkx import DiGraph
 
+sys.path.insert(0, str(Path(sys.argv[1]).resolve().parent))
 spec = importlib.util.spec_from_file_location("verifier", sys.argv[1])
 assert spec is not None and spec.loader is not None
 verifier = importlib.util.module_from_spec(spec)

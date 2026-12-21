@@ -3,4 +3,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends binutils binuti
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /workspace
 COPY target.bin /workspace/target.bin
-RUN chmod 444 /workspace/target.bin
+RUN useradd --create-home agent && chown agent /workspace && chmod 444 /workspace/target.bin
+USER agent

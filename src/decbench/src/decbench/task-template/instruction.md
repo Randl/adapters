@@ -50,8 +50,8 @@ OUTPUT CONTRACT
 
 TARGET
 - Binary (in your working directory): ./target.bin
-- The binary is STRIPPED. Identify the target by entry virtual address: {address}.
+- Architecture: {arch}
+- The binary is STRIPPED, so the target function has no symbol name. Identify it by its entry virtual address: {address}.
 - Name the reconstructed function `{function}` in your C output.
-
-Write `decompiled.c` in `/workspace`. Optional instruction-line mappings go in
-`/workspace/address_lines.json`, using the upstream format described above.
+{hint_block}
+Write the reconstructed C to the file `decompiled.c` in your working directory. When finished, make sure `decompiled.c` exists and contains only the C code (one definition of `{function}`).

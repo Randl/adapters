@@ -1,6 +1,7 @@
 """Evaluate submitted C through the pinned upstream metric implementation."""
 
 import json
+import tempfile
 from pathlib import Path
 
 from decbench.decompilers.llm_dec import _read_address_lines, _rename_func, _sanitize
@@ -19,6 +20,7 @@ from decbench.utils.cfg import (
     resolved_source_for_binary,
 )
 from decbench.utils.dwarf_policy import dwarf_follow_abstract_origin
+from submission import read_submission
 
 PERFECT = {"ged": 0.0, "type_match": 1.0, "byte_match": 1.0}
 
@@ -93,24 +95,20 @@ def score(
 
 def main() -> None:
     problem = json.loads(Path("/tests/problem.json").read_text())
-    path = Path("/workspace/decompiled.c")
-    try:
-        if path.is_symlink() or path.stat().st_size > 1_000_000:
-            raise ValueError("Invalid C submission")
-        code = path.read_text()
-        if not code.strip():
-            raise ValueError("Empty C submission")
-    except (OSError, UnicodeError, ValueError):
-        # Empty reconstruction goes through upstream evaluation so metric
-        # availability is determined from the real target, including abstentions.
-        code = ""
-    raw, rewards = score(
-        problem,
-        code,
-        Path("/tests/original.bin"),
-        Path("/workspace/address_lines.json"),
-        Path("/tests/sources"),
-    )
+    code = read_submission(Path("/workspace/decompiled.c"))
+    mappings = read_submission(Path("/workspace/address_lines.json"))
+    # Only give upstream a private copy of the validated optional artifact.
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "address_lines.json"
+        if mappings:
+            path.write_text(mappings)
+        raw, rewards = score(
+            problem,
+            code if code.strip() else "",
+            Path("/tests/original.bin"),
+            path,
+            Path("/tests/sources"),
+        )
     Path("/logs/verifier/evaluation.json").write_text(
         json.dumps({"task_id": problem["task_id"], "metrics": raw}, indent=2)
     )

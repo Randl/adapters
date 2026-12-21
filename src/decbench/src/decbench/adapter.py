@@ -14,6 +14,8 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from huggingface_hub import hf_hub_download
 
+from .prompt import render_prompt
+
 REPO = "noelo-lab/decbench-dataset"
 REVISION = "815eb96f130b6d2ef7fa600e04669bf20139bf27"
 UPSTREAM = "ae070b885b4e005ed37510a2c3445af6284dc2b9"
@@ -94,8 +96,8 @@ class DecBenchAdapter:
         self.output_dir = Path(output_dir)
         self.limit, self.overwrite, self.task_ids = limit, overwrite, task_ids
         self.data_dir, self.oracle_dir = data_dir, oracle_dir
-        if limit is not None and limit < 0:
-            raise ValueError("--limit must be nonnegative")
+        if limit is not None and limit < 1:
+            raise ValueError("--limit must be positive")
 
     def source(self, name: str) -> Path:
         if self.data_dir is not None:
@@ -196,8 +198,8 @@ class DecBenchAdapter:
                 }
                 (staged / "tests/problem.json").write_text(json.dumps(info, indent=2))
                 prompt = (TEMPLATE / "instruction.md").read_text()
-                prompt = prompt.replace("{function}", function).replace(
-                    "{address}", hex(address)
+                prompt = render_prompt(
+                    prompt, staged / "environment/target.bin", function, address
                 )
                 (staged / "instruction.md").write_text(prompt)
                 config = (

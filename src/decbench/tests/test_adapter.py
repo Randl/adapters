@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -11,6 +12,8 @@ from decbench.metric import aggregate
 
 @pytest.fixture
 def dataset(tmp_path):
+    if not all(shutil.which(tool) for tool in ("gcc", "readelf", "objcopy")):
+        pytest.skip("requires ELF gcc, readelf and objcopy")
     source = tmp_path / "source"
     source.mkdir()
     (source / "sources").mkdir()
@@ -27,6 +30,8 @@ def dataset(tmp_path):
         ],
         check=True,
     )
+    if not (source / "target.o").read_bytes().startswith(b"\x7fELF"):
+        pytest.skip("gcc must emit ELF objects")
     import hashlib
 
     checksum = hashlib.sha256((source / "target.o").read_bytes()).hexdigest()
@@ -80,6 +85,17 @@ def test_generation_strips_debug_and_keeps_references_private(tmp_path, dataset)
     task = next(output.iterdir())
     config = tomllib.loads((task / "task.toml").read_text())
     assert config["verifier"]["environment_mode"] == "separate"
+    assert config["environment"]["network_mode"] == "public"
+    assert config["agent"]["network_mode"] == "allowlist"
+    assert config["agent"]["allowed_hosts"] == []
+    assert config["verifier"]["environment"]["network_mode"] == "no-network"
+    prompt = (task / "instruction.md").read_text()
+    assert (
+        "- Architecture: x86" in prompt
+        or "- Architecture: arm" in prompt
+        or "- Architecture: aarch64" in prompt
+    )
+    assert "DISASSEMBLY HINT" in prompt
     sections = subprocess.check_output(
         ["readelf", "-S", str(task / "environment/target.bin")], text=True
     )
@@ -215,3 +231,43 @@ def test_unmeasurable_functions_do_not_enter_union():
     }
     unmeasurable = dict.fromkeys(row, 0)
     assert aggregate([row, unmeasurable]) == {"union": 100, "ged": 100}
+
+
+def test_zero_limit(tmp_path):
+    with pytest.raises(ValueError, match="positive"):
+        DecBenchAdapter(tmp_path, limit=0)
+
+
+@pytest.mark.parametrize("name", ["address_lines.json", "decompiled.c"])
+def test_submission_bounds(tmp_path, name):
+    import os
+    import runpy
+
+    read = runpy.run_path(
+        str(
+            Path(__file__).parents[1] / "src/decbench/task-template/tests/submission.py"
+        )
+    )["read_submission"]
+    path = tmp_path / name
+    assert read(path) == ""
+    path.write_text("x" * 1_000_000)
+    assert len(read(path)) == 1_000_000
+    path.write_text("x" * 1_000_001)
+    assert read(path) == ""
+    path.write_bytes(b"\xff")
+    assert read(path) == ""
+    path.unlink()
+    path.symlink_to(Path(__file__).resolve())
+    assert read(path) == ""
+    path.unlink()
+    os.mkfifo(path)
+    assert read(path) == ""
+    assert read(tmp_path) == ""
+
+
+def test_pe_architecture_without_elf_hint(tmp_path):
+    from decbench.prompt import render_prompt
+
+    binary = tmp_path / "target.bin"
+    binary.write_bytes(b"MZ".ljust(60, b"\0") + b"@\0\0\0PE\0\0\x64\x86")
+    assert render_prompt("{arch}{hint_block}", binary, "target", 0) == "x86-64"

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "DecBench frozen sample-set adapter for Harbor"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["huggingface-hub==1.33.0", "pyelftools==0.32"]
+dependencies = ["huggingface-hub==1.33.0", "pyelftools==0.33", "capstone==5.0.9"]
 
 [project.scripts]
 decbench = "decbench.main:main"

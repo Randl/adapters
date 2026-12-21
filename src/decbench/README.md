@@ -43,7 +43,7 @@ ID with harbor run -d ORG/DATASET. Current verification uses local paths.
 
 ### Using Job Configurations
 
-Install Harbor separately with uv tool install harbor==0.24.0. From this branch's
+Install Harbor separately with `uv tool install 'harbor>=0.30.0'`. From this branch's
 repository root, after generation:
 
 ~~~bash
@@ -59,7 +59,8 @@ Notes for the required reference assets.
 
 ~~~bash
 harbor trial start -p datasets/decbench/TASK_ID -a oracle
-harbor trial start -p datasets/decbench/TASK_ID -a codex -m MODEL
+harbor trial start -p datasets/decbench/TASK_ID -a codex -m openai/gpt-5
+harbor trial start -p datasets/decbench/TASK_ID -a claude-code -m anthropic/claude-sonnet-4-5
 ~~~
 
 ## Usage: Create Task Directories
@@ -71,7 +72,7 @@ uv run decbench --output-dir ../../datasets/decbench --limit 1
 ~~~
 
 Standard flags: --output-dir, --limit, --overwrite, --task-ids ID [ID ...].
-Unknown IDs and negative limits are rejected. Existing tasks are skipped without
+Unknown IDs and nonpositive limits are rejected. Existing tasks are skipped without
 --overwrite. The generator builds each task in a temporary directory and moves
 it into place only after all files are ready. If generation fails, retry the
 same command. A failed rebuild leaves the previous task in place.
@@ -88,7 +89,7 @@ the structural validator will report that required file as pending.
 |-------|-------|--------|----------------|--------------|--------------------------------|----------------------------|
 | Pending | Pending | See text | 0 | 250 | Not measured | Not measured |
 
-Scenario 1: pin Codex or Claude Code, tool policy, stripped binary, address, target name, budgets, images, dependencies and parser. Upstream also supplies an architecture and disassembly hint; agree on an identical prompt on both sides before parity. Evaluate both through decbench.pipeline.evaluate.evaluate_decompilation with the same published reference sources. Do not compare against cached website scores as a parity substitute.
+Scenario 1: pin Codex or Claude Code, tool policy, stripped binary, address, target name, budgets, images, dependencies and parser. The generator renders upstream’s architecture and optional Capstone hint from the stripped binary. PE tasks omit the hint, as upstream does. Evaluate both through decbench.pipeline.evaluate.evaluate_decompilation with the same published reference sources. Do not compare against cached website scores as a parity substitute.
 
 Harbor-side compatibility command, which alone does not establish parity:
 
@@ -104,7 +105,7 @@ score ranges. Oracle and deterministic tests are separate evidence.
 
 ## Notes & Caveats
 
-The upstream pyproject declares MIT but has no standalone license text at this revision. Corpus licenses are independent. Install GNU objcopy and arm-none-eabi-objcopy on the generator host. Container builds need Rust, network, several GB of disk and substantial build time. --data-dir accepts a local HF snapshot; --oracle-dir accepts independently reconstructed TASK_ID.c files.
+The upstream pyproject declares MIT but has no standalone license text at this revision. Corpus licenses are independent. Install GNU objdump, objcopy and arm-none-eabi-objcopy on the generator host. Container builds need Rust, network, several GB of disk and substantial build time. --data-dir accepts a local HF snapshot; --oracle-dir accepts independently reconstructed TASK_ID.c files.
 
 Dataset revision: 815eb96f130b6d2ef7fa600e04669bf20139bf27. Rust Joern revision: 9f8cad170d6b6883fe08627fa524ecb28128380d. The upstream manual tool policy is preserved verbatim. Inputs are stripped; DWARF and reference source stay private. Neither original nor reconstructed binaries are executed, including malware corpus targets.
 
@@ -119,11 +120,11 @@ Review lessons checked against [adapters PR 9](https://github.com/harbor-framewo
 [Harbor PR 2974](https://github.com/harbor-framework/harbor/pull/2974): preserve
 failure identity, executable acceptance rules and diagnostic evidence; keep
 credentials private; distinguish model parity from synthetic and oracle checks.
-No push, public post, upload or registry write has occurred.
+The generator tests require an ELF-targeting gcc, readelf and objcopy. They skip on hosts where these tools are missing or gcc emits Mach-O.
 
 ## Installation / Prerequisites
 
-Python 3.11+, uv, Docker, and external Harbor 0.24.0 with separate verifier support.
+Python 3.11+, uv, Docker, and external Harbor 0.30.0 or newer. Use a backend with dynamic network policies. Linux Docker needs a kernel with `CONFIG_NFT_FIB_INET`. Setup has public access to install CLI agents. During execution Harbor permits only the detected API-key inference host. For other endpoints, specify the complete list with --allow-agent-host, which replaces detection. The separate verifier runs offline.
 Run uv sync inside this adapter's independent project. Source-access, assets,
 credential and platform requirements are listed in Notes.
 
