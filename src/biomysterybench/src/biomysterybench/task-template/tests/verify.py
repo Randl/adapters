@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 from judge import JudgeConfig
 from openai import OpenAI
+from submission import read_submission
 
 JUDGE_PROMPT = """Grade the final answer against the supplied BioMysteryBench rubric.
 The rubric and question define the answer; do not solve a different task or add
@@ -60,19 +61,10 @@ def grade(problem: dict, answer: str, report: str, client, config: JudgeConfig) 
 def main() -> None:
     config = JudgeConfig.from_env()
     problem = json.loads(Path("/tests/problem.json").read_text())
-    answer_path, report_path = (
-        Path("/workspace/answer.txt"),
-        Path("/workspace/report.md"),
-    )
     try:
-        if any(
-            p.is_symlink() or p.stat().st_size > 1_000_000
-            for p in (answer_path, report_path)
-        ):
-            raise ValueError("Invalid submission files")
-        answer, report = answer_path.read_text(), report_path.read_text()
-        if not answer.strip() or not report.strip():
-            raise ValueError("Empty submission")
+        answer, report = read_submission(Path("/workspace"))
+        if not answer.strip():
+            raise ValueError("Empty answer")
     except (OSError, UnicodeError, ValueError):
         result = {"score": 0, "reasoning": "Missing or invalid submission"}
     else:
@@ -99,7 +91,6 @@ def main() -> None:
             }
         )
     )
-    Path("/logs/verifier/reward.txt").write_text(str(result["score"]))
 
 
 if __name__ == "__main__":

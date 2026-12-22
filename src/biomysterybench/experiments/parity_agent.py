@@ -13,7 +13,7 @@ from pydantic import Field
 SYSTEM = (
     "Complete the supplied task in the Linux workspace using the bash tool. "
     "Use the provided files and follow the task's database-access rules. "
-    "Write the requested answer and report files before finishing."
+    "Write the requested answer file before finishing. The report is optional."
 )
 
 
@@ -27,7 +27,66 @@ class ParityOptions(AgentOptions):
     effort: str
     request_timeout_sec: float = Field(gt=0)
     tool_timeout_sec: int = Field(gt=0)
-    max_tool_output_chars: int = Field(gt=0)
+    max_tool_output_chars: int = Field(ge=128)
+
+
+def observation(result: dict, limit: int) -> str:
+    """Bound serialized JSON, including escapes, without losing either stream."""
+    raw = json.dumps(result)
+    if len(raw) <= limit:
+        return raw
+    # Search for the largest common prefix length that fits, so spare
+    # space from a short stderr is available for stdout and vice versa.
+    low, high = 0, limit
+    while low < high:
+        length = (low + high + 1) // 2
+        candidate = json.dumps(
+            {
+                **result,
+                "stdout": result["stdout"][:length],
+                "stderr": result["stderr"][:length],
+                "truncated": True,
+            }
+        )
+        if len(candidate) <= limit:
+            low = length
+        else:
+            high = length - 1
+    return json.dumps(
+        {
+            **result,
+            "stdout": result["stdout"][:low],
+            "stderr": result["stderr"][:low],
+            "truncated": True,
+        }
+    )
+
+
+async def bash_result(environment, command: str, timeout: int) -> dict:
+    try:
+        result = await environment.exec(
+            "bash -c " + shlex.quote(command),
+            cwd="/workspace",
+            timeout_sec=timeout,
+        )
+    except (TimeoutError, RuntimeError) as exc:
+        # Docker wraps its command timeout in RuntimeError. Propagate all
+        # other runtime failures, including broken container connections.
+        if (
+            not isinstance(exc, TimeoutError)
+            and str(exc) != f"Command timed out after {timeout} seconds"
+        ):
+            raise
+        return {
+            "exit_code": 124,
+            "stdout": "",
+            "stderr": f"Command timed out after {timeout} seconds",
+        }
+    return {
+        "exit_code": result.return_code,
+        "stdout": result.stdout or "",
+        "stderr": result.stderr or "",
+    }
 
 
 class ParityAgent(BaseAgent):
@@ -94,6 +153,13 @@ class ParityAgent(BaseAgent):
             "options": options.model_dump(),
             "trusted_transcript": str(evidence),
         }
+
+        def complete(turns: int, reason: str) -> None:
+            context.metadata["stop_reason"] = reason
+            (evidence / "complete.json").write_text(
+                json.dumps({"turns": turns, "stop_reason": reason})
+            )
+
         messages = [{"role": "user", "content": instruction}]
         # Endpoint is explicit in the saved job config. No implicit proxy,
         # retries, redirects, fallback middleware, or server-side tools.
@@ -154,7 +220,9 @@ class ParityAgent(BaseAgent):
                             {"turn": turn, "stop_details": body.get("stop_details")}
                         )
                     )
-                    raise RuntimeError("Solver refused; no retry or model substitution")
+                if reason in {"refusal", "max_tokens", "pause_turn"}:
+                    complete(turn + 1, reason)
+                    return
                 if reason not in {"tool_use", "end_turn"}:
                     raise RuntimeError(f"Incomplete model response: {reason}")
                 messages.append({"role": "assistant", "content": body["content"]})
@@ -162,9 +230,7 @@ class ParityAgent(BaseAgent):
                 if reason == "end_turn":
                     if calls:
                         raise ValueError("Tool calls in an end_turn response")
-                    (evidence / "complete.json").write_text(
-                        json.dumps({"turns": turn + 1})
-                    )
+                    complete(turn + 1, reason)
                     return
                 if not calls:
                     raise ValueError("tool_use response without tools")
@@ -179,34 +245,19 @@ class ParityAgent(BaseAgent):
                         or not 1 <= timeout <= options.tool_timeout_sec
                     ):
                         raise ValueError("Invalid bash tool invocation")
-                    result = await environment.exec(
-                        "bash -c " + shlex.quote(args["command"]),
-                        cwd="/workspace",
-                        timeout_sec=timeout,
-                    )
-                    output = json.dumps(
-                        {
-                            "exit_code": result.exit_code,
-                            "stdout": result.stdout,
-                            "stderr": result.stderr,
-                        }
-                    )
-                    # Preserve full tool output for the host audit, even if the
-                    # model-facing observation must be shortened.
+                    result = await bash_result(environment, args["command"], timeout)
                     (evidence / f"{turn:04d}-tool-{len(results):03d}.json").write_text(
-                        output
+                        json.dumps(result)
                     )
-                    if len(output) > options.max_tool_output_chars:
-                        output = (
-                            output[: options.max_tool_output_chars]
-                            + f"\n[tool output truncated at {options.max_tool_output_chars} characters]"
-                        )
                     results.append(
                         {
                             "type": "tool_result",
                             "tool_use_id": call["id"],
-                            "content": output,
+                            "content": observation(
+                                result, options.max_tool_output_chars
+                            ),
+                            "is_error": result["exit_code"] != 0,
                         }
                     )
                 messages.append({"role": "user", "content": results})
-        raise RuntimeError("Turn budget exhausted; no continuation on another model")
+        complete(options.max_turns, "turn_limit")

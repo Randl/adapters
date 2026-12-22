@@ -14,7 +14,7 @@ human_solvable = "{human_solvable}"
 timeout_sec = 7200
 
 [environment]
-build_timeout_sec = 1800
+build_timeout_sec = 7200
 cpus = 4
 memory_mb = 16384
 storage_mb = 102400
@@ -28,7 +28,7 @@ environment_mode = "separate"
 [verifier.env]
 OPENAI_API_KEY = "${OPENAI_API_KEY}"
 OPENAI_BASE_URL = {judge_base_url}
-JUDGE_MODEL = "${JUDGE_MODEL}"
+JUDGE_MODEL = "${JUDGE_MODEL:-{default_judge}}"
 JUDGE_TEMPERATURE = "${JUDGE_TEMPERATURE:-}"
 JUDGE_TIMEOUT_SEC = "${JUDGE_TIMEOUT_SEC:-120}"
 

@@ -25,6 +25,9 @@ environment:
   type: docker
   delete: true
   extra_allowed_hosts: []
+verifier:
+  env:
+    JUDGE_MODEL: "${JUDGE_MODEL:-gpt-5-mini-2025-08-07}"
 metrics:
   - type: uv-script
     kwargs:

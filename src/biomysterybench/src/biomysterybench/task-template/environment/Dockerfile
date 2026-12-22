@@ -1,8 +1,13 @@
-FROM python:3.12.13-slim-bookworm@sha256:4766d8b510c428e595d74b9cc5bbb2fae8e26316fffb4adc89908d79aacd58a2
+# Reconstructed from the author tool inventory. Build/solve not yet executed.
+# Freeze the resolved image digest and package list before collecting scores.
+FROM mambaorg/micromamba:2.9.0@sha256:7b93def90e48d6d7744938e31c29172e03b19bc9f56f0db512039f18efd21529
+USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash curl git build-essential samtools bedtools bwa ncbi-blast+ r-base-core \
+    bash curl git wget vim build-essential libcairo2-dev libgl1 \
     && rm -rf /var/lib/apt/lists/*
-COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt
+COPY environment.yaml /tmp/environment.yaml
+RUN micromamba install --yes --name base --file /tmp/environment.yaml \
+    && micromamba clean --all --yes
+ENV PATH="/opt/conda/bin:${PATH}"
 WORKDIR /workspace
-COPY data/ /workspace/data/
+RUN mkdir -p /workspace/data

@@ -105,7 +105,8 @@ def test_unknown_ids_and_limits(tmp_path):
         ).run()
     with pytest.raises(ValueError):
         BioMysteryBenchAdapter(tmp_path / "out", limit=-1)
-    BioMysteryBenchAdapter(tmp_path / "out", data_dir=data, limit=0).run()
+    with pytest.raises(ValueError):
+        BioMysteryBenchAdapter(tmp_path / "out", data_dir=data, limit=0).run()
     assert not (tmp_path / "out").exists()
 
 
@@ -252,10 +253,9 @@ def test_judge_failures_are_not_scores(monkeypatch):
         )
 
 
-def test_judge_requires_explicit_model_and_supports_provider_settings(monkeypatch):
+def test_pinned_judge_and_provider_overrides(monkeypatch):
     monkeypatch.delenv("JUDGE_MODEL", raising=False)
-    with pytest.raises(ValueError, match="Set JUDGE_MODEL"):
-        JudgeConfig.from_env()
+    assert JudgeConfig.from_env().model == "gpt-5-mini-2025-08-07"
     monkeypatch.setenv("JUDGE_MODEL", "judge-alias")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://judge.example/api/v1/")
     monkeypatch.setenv("JUDGE_TEMPERATURE", "")
@@ -277,7 +277,10 @@ def test_custom_judge_endpoint_is_private_to_verifier(tmp_path):
     ).run()
     task = output / "biomysterybench-hb001"
     config = tomllib.loads((task / "task.toml").read_text())
-    assert config["verifier"]["env"]["JUDGE_MODEL"] == "${JUDGE_MODEL}"
+    assert (
+        config["verifier"]["env"]["JUDGE_MODEL"]
+        == "${JUDGE_MODEL:-gpt-5-mini-2025-08-07}"
+    )
     assert (
         config["verifier"]["env"]["OPENAI_BASE_URL"] == "https://judge.example/api/v1"
     )
@@ -336,3 +339,11 @@ def test_metric_cli_handles_incomplete_runs(tmp_path, rewards, expected):
         check=True,
     )
     assert json.loads(output.read_text()) == expected
+
+
+def test_partition_validation(tmp_path):
+    data = source(tmp_path)
+    path = data / "problems.csv"
+    path.write_text(path.read_text().replace(",yes", ",maybe"))
+    with pytest.raises(ValueError, match="human_solvable"):
+        BioMysteryBenchAdapter(tmp_path / "tasks", data_dir=data).run()

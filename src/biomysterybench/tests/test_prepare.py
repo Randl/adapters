@@ -78,6 +78,28 @@ def test_resume_interrupted_preparation_uses_source_and_is_idempotent(
     task = parity / "biomysterybench-hb000"
     config = tomllib.loads((task / "task.toml").read_text())
     assert config["environment"]["allowed_hosts"].count("reactome.org") == 1
+    standalone = tmp_path / "standard"
+    prepare.BioMysteryBenchAdapter(standalone, data_dir=source, limit=1).run()
+    for file in (
+        "instruction.md",
+        "task.toml",
+        "environment/Dockerfile",
+        "environment/environment.yaml",
+        "tests/verify.py",
+    ):
+        assert (task / file).read_bytes() == (
+            standalone / task.name / file
+        ).read_bytes()
+    assert evidence.stat().st_mode & 0o077 == 0
+    for name in ("gt-oracle.yaml", "pilot.yaml", "sonnet5.yaml"):
+        path = evidence / name
+        assert path.stat().st_mode & 0o077 == 0
+        assert (
+            str(prepare.HERE.parent / "src/biomysterybench/metric.py")
+            in path.read_text()
+        )
+    # A killed preparation can leave a staging sibling outside the task roots.
+    (output / ".biomysterybench-hb000-interrupted").mkdir()
     assert not (task / "solution/answer.txt").exists()
     assert (oracle / task.name / "solution/answer.txt").read_text() == "Liver.\n"
     assert len(list(parity.iterdir())) == len(list(oracle.iterdir())) == 90

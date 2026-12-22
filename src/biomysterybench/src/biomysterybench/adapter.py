@@ -12,7 +12,7 @@ from zipfile import ZipFile
 from huggingface_hub import hf_hub_download
 from huggingface_hub.utils import tqdm
 
-from .judge import DEFAULT_BASE_URL, endpoint_host
+from .judge import DEFAULT_BASE_URL, DEFAULT_JUDGE, endpoint_host
 
 REPO = "Anthropic/BioMysteryBench-full"
 REVISION = "b5a889c4757214ec9a6ade876b734f920a7799db"
@@ -42,6 +42,8 @@ def allowed_hosts(value: str) -> list[str]:
     domains = {x.strip() for x in value.split(",") if x.strip()}
     if not domains or domains - RELEASED_DOMAINS:
         raise ValueError(f"Unexpected source domains: {sorted(domains)}")
+    # Also include the reference domains listed in the benchmark author reply.
+    domains.update({"ebi.ac.uk", "reactome.org"})
     return sorted(domains | {"*." + x for x in domains} | {"files.pythonhosted.org"})
 
 
@@ -62,8 +64,8 @@ class BioMysteryBenchAdapter:
         self.data_dir, self.oracle_dir, self.split = data_dir, oracle_dir, split
         self.judge_base_url = judge_base_url.rstrip("/")
         self.judge_host = endpoint_host(self.judge_base_url)
-        if limit is not None and limit < 0:
-            raise ValueError("--limit must be nonnegative")
+        if limit is not None and limit < 1:
+            raise ValueError("--limit must be positive")
 
     def source(self, name: str) -> Path:
         if self.data_dir is not None:
@@ -78,6 +80,8 @@ class BioMysteryBenchAdapter:
             not re.fullmatch(r"[a-z0-9]+", x) for x in ids
         ):
             raise ValueError("Duplicate or unsafe problem IDs")
+        if any(row["human_solvable"] not in {"yes", "no"} for row in rows):
+            raise ValueError("Invalid human_solvable partition")
         if self.split != "full":
             flag = "yes" if self.split == "human-solvable" else "no"
             rows = [r for r in rows if r["human_solvable"] == flag]
@@ -133,7 +137,35 @@ class BioMysteryBenchAdapter:
                                 backup.rename(target)
                             raise
 
-    def _write_task(self, target: Path, task_id: str, row: dict[str, str]) -> None:
+    def _write_task(
+        self,
+        target: Path,
+        task_id: str,
+        row: dict[str, str],
+        *,
+        input_dir: Path | None = None,
+    ) -> None:
+        environment = target / "environment"
+        # JSON is valid YAML. Escape Compose interpolation in host paths.
+        compose = {
+            "services": {
+                "main": {
+                    "volumes": [
+                        {
+                            "type": "bind",
+                            "source": "./data"
+                            if input_dir is None
+                            else str(input_dir.resolve()).replace("$", "$$"),
+                            "target": "/workspace/data",
+                            "read_only": True,
+                            "bind": {"create_host_path": False},
+                        }
+                    ]
+                }
+            }
+        }
+        (environment / "docker-compose.yaml").write_text(json.dumps(compose, indent=2))
+
         (target / "instruction.md").write_text(
             (TEMPLATE / "instruction.md")
             .read_text()
@@ -141,6 +173,7 @@ class BioMysteryBenchAdapter:
         )
         hosts = allowed_hosts(row["allowed_domains"])
         config = (TEMPLATE / "task.toml").read_text().replace("{task_id}", task_id)
+        config = config.replace("{default_judge}", DEFAULT_JUDGE)
         config = config.replace("{allowed_hosts}", json.dumps(hosts))
         config = config.replace("{source_id}", row["id"])
         config = config.replace("{human_solvable}", row["human_solvable"])
@@ -148,6 +181,9 @@ class BioMysteryBenchAdapter:
         config = config.replace("{judge_allowed_hosts}", json.dumps([self.judge_host]))
         (target / "task.toml").write_text(config)
         shutil.copyfile(Path(__file__).with_name("judge.py"), target / "tests/judge.py")
+        shutil.copyfile(
+            Path(__file__).with_name("submission.py"), target / "tests/submission.py"
+        )
         (target / "tests/problem.json").write_text(json.dumps(row, indent=2))
         if self.oracle_dir is not None:
             shutil.copyfile(

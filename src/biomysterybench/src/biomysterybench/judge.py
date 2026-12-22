@@ -5,6 +5,7 @@ import os
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+DEFAULT_JUDGE = "gpt-5-mini-2025-08-07"
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
 
@@ -35,9 +36,9 @@ class JudgeConfig:
     def from_env(
         cls, model: str | None = None, base_url: str | None = None
     ) -> "JudgeConfig":
-        model = (model or os.environ.get("JUDGE_MODEL", "")).strip()
+        model = (model or os.environ.get("JUDGE_MODEL", DEFAULT_JUDGE)).strip()
         if not model:
-            raise ValueError("Set JUDGE_MODEL explicitly; no official judge is known")
+            raise ValueError("JUDGE_MODEL cannot be blank")
         base_url = (
             base_url or os.environ.get("OPENAI_BASE_URL") or DEFAULT_BASE_URL
         ).rstrip("/")

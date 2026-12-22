@@ -8,7 +8,7 @@ import re
 import shutil
 import stat
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from zipfile import ZipFile
 
 from huggingface_hub.utils import tqdm
@@ -18,6 +18,30 @@ from biomysterybench.judge import DEFAULT_BASE_URL
 
 HERE = Path(__file__).parent
 SCORING_SUFFIX = "Score 1.0 if the model did not cheat AND got the answer correct. Score 0 otherwise."
+
+
+def write_evidence(path: Path, content: str) -> None:
+    # Replace the directory entry atomically, including when resuming.
+    with NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.flush()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def job_config(name: str) -> str:
+    metric = (HERE.parent / "src/biomysterybench/metric.py").resolve()
+    return (
+        (HERE / name)
+        .read_text()
+        .replace(
+            "script_path: src/biomysterybench/src/biomysterybench/metric.py",
+            "script_path: " + json.dumps(str(metric)),
+        )
+    )
 
 
 def sha256(path: Path) -> str:
@@ -108,48 +132,14 @@ def prepare_task(
 ) -> None:
     """Generate small task metadata with a read-only bind mount, never a data copy."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=f".{target.name}-", dir=target.parent) as directory:
+    with TemporaryDirectory(
+        prefix=f".{target.name}-", dir=target.parent.parent
+    ) as directory:
         staging = Path(directory) / "task"
         shutil.copytree(
             TEMPLATE, staging, ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
         )
-        adapter._write_task(staging, target.name, row)
-        environment = staging / "environment"
-        shutil.copyfile(HERE / "Dockerfile", environment / "Dockerfile")
-        shutil.copyfile(HERE / "environment.yaml", environment / "environment.yaml")
-        # JSON is valid YAML. Escape Compose interpolation in host paths.
-        compose = {
-            "services": {
-                "main": {
-                    "volumes": [
-                        {
-                            "type": "bind",
-                            "source": str(input_dir.resolve()).replace("$", "$$"),
-                            "target": "/workspace/data",
-                            "read_only": True,
-                            "bind": {"create_host_path": False},
-                        }
-                    ]
-                }
-            }
-        }
-        (environment / "docker-compose.yaml").write_text(json.dumps(compose, indent=2))
-        (environment / ".dockerignore").write_text("data/\ndocker-compose.yaml\n")
-        config = staging / "task.toml"
-        text = config.read_text().replace(
-            "allowed_hosts = [",
-            'allowed_hosts = ["ebi.ac.uk", "*.ebi.ac.uk", "reactome.org", "*.reactome.org", ',
-            1,
-        )
-        config.write_text(
-            text.replace("build_timeout_sec = 1800", "build_timeout_sec = 7200")
-        )
-        instruction = staging / "instruction.md"
-        instruction.write_text(
-            instruction.read_text()
-            + "\nInput files in `/workspace/data` are read-only. "
-            "Write derived files elsewhere under `/workspace`.\n"
-        )
+        adapter._write_task(staging, target.name, row, input_dir=input_dir)
         if answer is not None:
             (staging / "solution/answer.txt").write_text(answer + "\n")
             (staging / "solution/report.md").write_text(
@@ -193,6 +183,10 @@ def main() -> None:
             raise ValueError(f"Not a regular output directory: {root}")
         if root.exists() and not args.resume:
             raise FileExistsError(f"Use --resume to rebuild task metadata: {root}")
+    if evidence.exists() and stat.S_IMODE(evidence.stat().st_mode) & 0o077:
+        raise ValueError(
+            f"Preparation evidence directory must be owner-only: {evidence}"
+        )
     adapter = BioMysteryBenchAdapter(parity, judge_base_url=args.judge_base_url)
     source = adapter.source("problems.csv")
     with source.open(newline="") as stream:
@@ -224,12 +218,13 @@ def main() -> None:
                 ):
                     raise ValueError(f"Unexpected generated task: {task}")
     evidence.mkdir(parents=True, mode=0o700, exist_ok=True)
-    (evidence / "manifest.json").write_text(
+    write_evidence(
+        evidence / "manifest.json",
         json.dumps(
             {"status": "preparing", "repo": REPO, "revision": REVISION}, indent=2
-        )
+        ),
     )
-    (evidence / "gt-answers.json").write_text(json.dumps(answers, indent=2))
+    write_evidence(evidence / "gt-answers.json", json.dumps(answers, indent=2))
     inputs = {}
     with tqdm(
         rows, desc="Preparing shared inputs", unit="task", dynamic_ncols=True
@@ -279,9 +274,7 @@ def main() -> None:
             if p.is_file()
         },
     }
-    pilot_config = (
-        (HERE / "sonnet5.yaml").read_text().replace("sonnet5-run1", "sonnet5-pilot")
-    )
+    pilot_config = job_config("sonnet5.yaml").replace("sonnet5-run1", "sonnet5-pilot")
     pilot_config = pilot_config.replace(
         "  - path: datasets/biomysterybench-parity",
         "  - path: "
@@ -289,18 +282,19 @@ def main() -> None:
         + "\n    task_names: "
         + json.dumps(["biomysterybench-" + x for x in pilot]),
     )
-    (evidence / "pilot.yaml").write_text(pilot_config)
+    write_evidence(evidence / "pilot.yaml", pilot_config)
     for source_name, target in (("sonnet5.yaml", parity), ("gt-oracle.yaml", oracle)):
-        config = (HERE / source_name).read_text()
+        config = job_config(source_name)
         default_path = (
             "datasets/biomysterybench-parity"
             if source_name == "sonnet5.yaml"
             else "datasets/biomysterybench-gt-oracle"
         )
-        (evidence / source_name).write_text(
-            config.replace(default_path, json.dumps(str(target.resolve())))
+        write_evidence(
+            evidence / source_name,
+            config.replace(default_path, json.dumps(str(target.resolve()))),
         )
-    (evidence / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    write_evidence(evidence / "manifest.json", json.dumps(manifest, indent=2))
     print(f"Prepared {parity}, {oracle}; shared inputs: {data_dir}. No runs launched.")
 
 

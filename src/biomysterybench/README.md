@@ -44,7 +44,7 @@ ID with harbor run -d ORG/DATASET. Current verification uses local paths.
 
 ### Using Job Configurations
 
-Install Harbor separately with uv tool install harbor==0.24.0. From this branch's
+Install Harbor separately with `uv tool install 'harbor>=0.30.0'`. From this branch's
 repository root, after generation:
 
 ~~~bash
@@ -102,15 +102,16 @@ directions removed; `--gt-answers /private/answers.json` accepts a reviewed mapp
 of all 90 source IDs to plain answers. GT acceptance tests verifier plumbing,
 not independent biological analysis. Keep these answer-bearing outputs private.
 
-The image recipe follows the author's published tool inventory with Python 3.11,
-R 4.3 and conda. It built successfully for the three-task GT smoke run. Before
-collecting parity scores, freeze the image digest and package list across all tasks/runs,
-and record the Harbor version and source commit. The experiment adds EBI and
-Reactome from the author reply to the CSV's scientific-domain allowlist.
+The adapter and experiments share one Dockerfile, input mount policy, task
+instruction and network allowlist. Standalone tasks mount their local
+`environment/data` directory read-only. Experiment tasks mount shared inputs
+at the same path. The Micromamba base image is pinned by digest. The package
+inventory is still a solver input. Freeze the resolved image and package list
+before collecting comparable runs.
 
 Run commands are in the parity section below.
 
-The solver calls `claude-sonnet-5` directly from the host with native bash tools,
+The solver uses the [pinned Sonnet 5 ID](https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions) `claude-sonnet-5` directly from the host with native bash tools,
 adaptive thinking at high effort, with no configured model substitution or
 automatic retries. Requested and returned model IDs are recorded for review.
 Local budgets are 150 turns, 32,768 output tokens per response,
@@ -130,11 +131,14 @@ credentials, remote tools or extra allowed hosts. The network policy cannot rule
 out every mirror on an allowed scientific domain.
 
 Raw responses and tool outputs are stored in the host-only `trusted-solver/`
-trial directory. Errors and structured refusals fail the affected trial.
+trial directory. The agent records structured refusals and turn or output limits in
+`complete.json` so Harbor can grade existing submissions. Command timeouts
+return a tool error with exit code 124. Provider and infrastructure errors
+leave the trial incomplete.
 Natural-language refusals still require transcript review. Review the
 first full run before creating separately named run2/run3 configs.
 
-Audit every completed attempt with the separate, paid transcript judge:
+To check for rule violations separately, run the optional paid transcript audit.
 
 ```bash
 uv run --project src/biomysterybench \
@@ -144,25 +148,23 @@ uv run --project src/biomysterybench \
   --output jobs/JOB/TRIAL/transcript-audit
 ```
 
-The fixed `experiments/judge_prompt.txt` separates correctness from prohibited
-source lookup, permits memory and ordinary reference-database use, and requires
-concrete evidence. Uncertain audits need human adjudication. Audits preserve the
-original verifier reward. Report audited and provisional scores distinctly;
-include refusals as failures in fixed denominators, and treat infrastructure
-failures as incomplete runs rather than reporting survivor-only accuracy.
+Harbor's verifier reward is the sole parity score. The transcript audit checks
+for rule violations and records evidence separately. It cannot override or
+null the reward. Requests exceeding 300,000 serialized bytes are flagged for
+human review without sending a partial transcript. Review flagged trials
+before interpreting results. Missing verifier rewards suppress accuracy.
 
 ### Judge configuration
 
-There is no known official Anthropic judge model or prompt for this release.
-`JUDGE_MODEL` is required, with no default or fallback. The earlier GPT-4.1 pin
-was a local choice without benchmark-specific support and has been removed.
-Freeze the selected judge and its settings across GT, pilot, full runs and audit.
+No official Anthropic judge model or prompt is known for this release.
+The adapter defaults to `gpt-5-mini-2025-08-07` as a reproducible local choice.
+Keep the judge and settings fixed across GT, pilot, full runs and audit.
 
 The verifier and transcript audit share configuration and response validation:
 
 | Setting | Behavior |
 |---|---|
-| `JUDGE_MODEL` | Required OpenAI-compatible model ID, preferably a pinned snapshot. |
+| `JUDGE_MODEL` | Override the pinned judge with a specific OpenAI-compatible model ID. |
 | `JUDGE_TEMPERATURE` | Optional; omitted by default because some reasoning models reject temperature overrides. |
 | `JUDGE_TIMEOUT_SEC` | Request timeout, default 120 seconds; keep below the Harbor verifier timeout. |
 | `OPENAI_API_KEY` | Credential for the chosen judge provider; stays outside the solver sandbox. |
@@ -175,13 +177,6 @@ variable). The audit also accepts `--judge-model`. Changing the verifier endpoin
 requires regenerating tasks so the recorded URL and network policy agree.
 Neither path configures model substitution. Returned model IDs are recorded,
 including provider-resolved aliases. Errors/refusals produce no judge score.
-
-This follows existing adapters' use of environment-configured judges, although
-names and defaults differ: HLE uses `JUDGE_MODEL`/`OPENAI_BASE_URL` (o3-mini in its
-task template, GPT-5 in its parity config); BixBench uses `MODEL_NAME=gpt-4o`;
-FinanceAgent configures `MODEL_NAME=openai/gpt-5-2025-08-07`, while its verifier
-fallback default is GPT-5.2. These are examples, not an agreed judge standard or
-evidence about Anthropic's grader.
 
 ### Running Individual Trial
 
@@ -198,7 +193,7 @@ uv run biomysterybench --output-dir ../../datasets/biomysterybench --limit 1
 ~~~
 
 Standard flags: --output-dir, --limit, --overwrite, --task-ids ID [ID ...].
-Unknown IDs and negative limits are rejected. Existing tasks are skipped without
+Unknown IDs and nonpositive limits are rejected. Existing tasks are skipped without
 --overwrite. Default output is datasets/biomysterybench relative to invocation directory;
 use ../../datasets/biomysterybench from the project to match the repo-root run config.
 
@@ -213,7 +208,7 @@ root. They launch paid judge/solver calls; preparation alone does not run them.
 ```bash
 export PYTHONPATH="$PWD/src/biomysterybench/experiments"
 # Host credentials: ANTHROPIC_API_KEY for solver, OPENAI_API_KEY for judge.
-# Set JUDGE_MODEL to the chosen judge's pinned model ID before running.
+# Default judge is gpt-5-mini-2025-08-07. Use one snapshot throughout.
 harbor run -c datasets/biomysterybench-preparation/gt-oracle.yaml
 harbor run -c datasets/biomysterybench-preparation/pilot.yaml
 # Only after reviewing the fixed eight-task pilot:
@@ -245,20 +240,19 @@ score ranges. Oracle and deterministic tests are separate evidence.
 
 ## Notes & Caveats
 
-CC BY 4.0, with evaluation-only access terms; biological archives retain original repository terms. Log in with hf auth login after obtaining access. Export OPENAI_API_KEY and JUDGE_MODEL for verification. Large archives require substantial disk and download time.
+CC BY 4.0, with evaluation-only access terms; biological archives retain original repository terms. Log in with hf auth login after obtaining access. Export OPENAI_API_KEY for verification. Large archives require substantial disk and download time.
 
-Questions and rubrics are preserved verbatim. Only questions and input files enter the agent image. Rubrics and judge credentials remain in the separate verifier. ZIP traversal and symlinks are rejected before extraction. Network access follows the released domains plus subdomains and the PyPI file host; source rows cannot expand this approved set. Model API endpoints, Hugging Face and GitHub are excluded from the tested sandbox. The separate verifier can reach only its judge endpoint. The rules prohibit identifying source studies through accession IDs. The network policy does not prove that every allowed database query complies with this rule.
+Questions and rubrics are preserved verbatim. The agent receives the question and a read-only mount of the inputs. Rubrics and judge credentials remain in the separate verifier. ZIP traversal and symlinks are rejected before extraction. Network access follows the released domains, EBI and Reactome from the author reply, subdomains and the PyPI file host. Source rows cannot expand this approved set. Model API endpoints, Hugging Face and GitHub are excluded from the tested sandbox. The separate verifier can reach only its judge endpoint. The rules prohibit identifying source studies through accession IDs. The network policy does not prove that every allowed database query complies with this rule.
 
 Anthropic has described its tools and network access in an
 [author reply](https://huggingface.co/datasets/Anthropic/BioMysteryBench-full/discussions/5);
 no original system prompt, judge implementation or container image was found.
-This adapter supplies an explicit rubric judge with a user-selected model,
-a bioinformatics image, and a file interface. The prepared experiment includes a
-broader image recipe based on the author inventory. The metric reports both
+This adapter supplies an explicit rubric judge with a configurable snapshot,
+a shared image recipe and a file interface. The metric reports both
 partition accuracies plus verified/missing counts; any missing reward suppresses
 accuracy rather than reporting a biased surviving subset. These are adapter rubric
 scores, not established replicas of Anthropic's results. Provider and judge-format
-failures leave no reward. Invalid answers receive zero. The analysis report is
+failures leave no reward. Missing or invalid answers receive zero. An answer can be graded without a report. Each answer and report must be a regular UTF-8 file of at most 1 MB. The optional analysis report is
 agent-supplied evidence; the prepared host transcript audit supplies a separate
 anti-cheat check.
 
@@ -283,7 +277,7 @@ contain gated material and must remain local pending review of distribution term
 ## Installation / Prerequisites
 
 Python 3.11+ for the adapter, uv, Docker with Compose v2 and Buildx, and external
-Harbor 0.24.0 with separate verifier support (Harbor requires Python 3.12+).
+Harbor 0.30.0 or newer with separate verifier support (Harbor requires Python 3.12+).
 Run uv sync inside this adapter's independent project. Source-access, assets,
 credential and platform requirements are listed in Notes.
 
@@ -313,8 +307,8 @@ uv run ty check
 ```
 
 The local tests use synthetic inputs without network requests. Type checks cover
-generator code and ordinary tests; generated runtime modules and the custom
-experiment agent are excluded from this type-check configuration. The GT smoke
+generator code, ordinary tests and the custom experiment agent. Generated
+runtime modules are exercised separately. The GT smoke
 run exercised generation, the prepared environment and verifier on three tasks;
 the custom parity agent and transcript audit remain untested against live APIs.
 

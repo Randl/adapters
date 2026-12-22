@@ -32,7 +32,7 @@
         "parity_unmatching_agents": [
           "None"
         ],
-        "parity_costs": "$0",
+        "parity_costs": null,
         "notes": "Local WIP. No measured model parity, full oracle validation, publication or registry entry."
       }
     ]
