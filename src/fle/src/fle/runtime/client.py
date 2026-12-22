@@ -4,6 +4,7 @@ import argparse
 import builtins
 import contextlib
 import fcntl
+import http.client
 import io
 import json
 import signal
@@ -48,6 +49,22 @@ def timed_out(signum, frame):
     raise TimeoutError("Program exceeded 120 seconds")
 
 
+def partial_output(namespace, max_lines=64):
+    """Mirror pinned FactorioInstance._extract_partial_output on failed eval."""
+    lines = []
+    for key, values in namespace.logging_results.items():
+        if namespace.execution_trace:
+            lines.extend(f"{line}: {value}" for line, value in values)
+        else:
+            lines.extend(f"{key}: {value}" for value in values)
+    if len(lines) > max_lines:
+        lines = [
+            f"... {len(lines) - max_lines} lines truncated ...",
+            *lines[-max_lines:],
+        ]
+    return "\n".join(lines)
+
+
 class Executor(BaseHTTPRequestHandler):
     namespace: FactorioNamespace
 
@@ -72,6 +89,7 @@ class Executor(BaseHTTPRequestHandler):
                 return
             step = request("/begin", {})["step"]
             started = time.monotonic()
+            self.namespace.logging_results = {}
             try:
                 signal.alarm(120)
                 with (
@@ -80,8 +98,13 @@ class Executor(BaseHTTPRequestHandler):
                 ):
                     _, _, program_output = self.namespace.eval_with_timeout(code)
             except BaseException:  # noqa: BLE001
+                signal.alarm(0)
                 traceback.print_exc(file=output)
-                program_output = output.getvalue()
+                # FLE routes print and caught timeouts into the namespace log.
+                # A rejected post-deadline score RPC can bypass its formatter.
+                program_output = "\n".join(
+                    filter(None, (partial_output(self.namespace), output.getvalue()))
+                )
             finally:
                 signal.alarm(0)
             result = request(
@@ -145,43 +168,68 @@ def main():
         submit(args, operation)
 
 
-def submit(args, operation):
-    if not Path(SOCKET).exists():
-        with Path("/workspace/fle-executor.log").open("a") as log:
-            process = subprocess.Popen(
-                [sys.executable, __file__, "--serve"],
-                stdout=log,
-                stderr=log,
-                start_new_session=True,
-            )
-        for _ in range(100):
-            if Path(SOCKET).exists():
-                break
-            if process.poll() is not None:
-                raise RuntimeError(
-                    "FLE executor startup failed; see /workspace/fle-executor.log"
-                )
-            time.sleep(0.1)
-        else:
-            raise TimeoutError(
-                "FLE executor was not ready after 10 seconds; see /workspace/fle-executor.log"
-            )
-    import http.client
+def connect_executor():
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(900)
+        sock.connect(SOCKET)
+        return sock
+    except OSError:
+        sock.close()
+        raise
 
-    connection = http.client.HTTPConnection("localhost", timeout=900)
-    connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    connection.sock.settimeout(900)
-    connection.sock.connect(SOCKET)
+
+def ensure_executor():
+    # Called under the submission lock. Only retry connection establishment,
+    # never resend a program whose execution may have started.
+    restarted = False
+    try:
+        return connect_executor(), restarted
+    except FileNotFoundError:
+        pass
+    except ConnectionRefusedError:
+        if not Path(SOCKET).is_socket():
+            raise
+        Path(SOCKET).unlink()
+        restarted = True
+
+    with Path("/workspace/fle-executor.log").open("a") as log:
+        process = subprocess.Popen(
+            [sys.executable, __file__, "--serve"],
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+    for _ in range(100):
+        if process.poll() is not None:
+            raise RuntimeError(
+                "FLE executor startup failed; see /workspace/fle-executor.log"
+            )
+        try:
+            return connect_executor(), restarted
+        except (FileNotFoundError, ConnectionRefusedError):
+            time.sleep(0.1)
+    raise TimeoutError(
+        "FLE executor was not ready after 10 seconds; see /workspace/fle-executor.log"
+    )
+
+
+def submit(args, operation):
     path = operation["path"] if operation else "/execute"
     code = (
         operation.get("code", "{}").encode() if operation else args.program.read_bytes()
     )
+    connection = http.client.HTTPConnection("localhost", timeout=900)
+    connection.sock, restarted = ensure_executor()
     try:
         connection.request("POST", path, code)
         response = connection.getresponse()
         result = json.loads(response.read())
     finally:
         connection.close()
+    if restarted:
+        result["executor_restarted"] = True
+        result["warning"] = "Executor restarted. Python state was lost."
     with Path("/workspace/fle-events.jsonl").open("a") as events:
         events.write(
             json.dumps({"path": path, "code": code.decode(), "response": result}) + "\n"

@@ -90,7 +90,10 @@ class FleAgent(BaseAgent):
         )
         if result.return_code != 0:
             raise RuntimeError(f"FLE {path} failed: {result.stdout}\n{result.stderr}")
-        return json.loads(result.stdout)
+        response = json.loads(result.stdout)
+        if response.get("executor_restarted"):
+            raise RuntimeError("Lost persistent Python state during controlled run")
+        return response
 
     def record(self, source, message, **kwargs):
         self.steps.append(

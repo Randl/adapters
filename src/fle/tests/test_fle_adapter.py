@@ -795,3 +795,93 @@ def test_tool_disconnect_does_not_poison_episode(handler, error):
     handler.do_POST()
     handler.backend.call.assert_called_once_with({})
     assert handler.backend.failure is None
+
+
+@pytest.fixture
+def executor(wire, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "runtime"))
+    namespace = ModuleType("fle.env.namespace")
+    namespace.FactorioNamespace = Mock()
+    monkeypatch.setitem(sys.modules, "fle.env.namespace", namespace)
+    return load_module("fle_executor", ROOT / "runtime/client.py")
+
+
+def test_expired_score_retains_namespace_print_and_error(executor, monkeypatch):
+    handler = executor.Executor.__new__(executor.Executor)
+    handler.headers = {"Content-Length": "8"}
+    handler.rfile = io.BytesIO(b"print(1)")
+    handler.path = "/execute"
+
+    def evaluate(_code):
+        handler.namespace.logging_results = {1: ["1"], 2: ["TimeoutError"]}
+        raise RuntimeError("Bridge HTTP 400: expired score")
+
+    handler.namespace = SimpleNamespace(
+        execution_trace=False, eval_with_timeout=evaluate
+    )
+    handler.respond = Mock()
+    rpc = Mock(side_effect=[{"step": 1}, {"diagnostics": {}}])
+    monkeypatch.setattr(executor, "request", rpc)
+    handler.do_POST()
+    path, body = rpc.call_args.args
+    assert path == "/finish" and body["step"] == 1
+    assert body["output"].startswith("1: 1\n2: TimeoutError\nTraceback")
+    assert "expired score" in body["output"]
+
+
+def test_stale_socket_restarts_before_submission(executor, monkeypatch, tmp_path):
+    import socket
+
+    monkeypatch.chdir(tmp_path)
+    path = Path("executor.sock")
+    monkeypatch.setattr(executor, "SOCKET", str(path))
+    with socket.socket(socket.AF_UNIX) as stale:
+        stale.bind(str(path))
+    with socket.socket(socket.AF_UNIX) as listener:
+
+        def start(*args, **kwargs):
+            listener.bind(str(path))
+            listener.listen()
+            return SimpleNamespace(poll=lambda: None)
+
+        monkeypatch.setattr(executor.subprocess, "Popen", start)
+        monkeypatch.setattr(Path, "open", lambda *args, **kwargs: io.StringIO())
+        sock, restarted = executor.ensure_executor()
+        sock.close()
+        assert restarted
+        sock, restarted = executor.ensure_executor()
+        sock.close()
+        assert not restarted
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_timeout_reconnects_before_probe_without_retry(backend, wire, broken):
+    module, game = backend
+    game.begin()
+    game.instance.namespace.nearest.side_effect = TimeoutError("alarm")
+    calls = []
+
+    def reconnect():
+        calls.append("connect")
+        if broken:
+            raise OSError("disconnected")
+
+    game.instance.rcon_client.connect.side_effect = reconnect
+    game.instance.get_elapsed_ticks.side_effect = lambda: calls.append("probe")
+    action = {"tool": "nearest", "args": wire.encode([]), "kwargs": wire.encode({})}
+    if broken:
+        with pytest.raises(module.InfrastructureError):
+            game.call(action)
+        assert calls == ["connect"]
+    else:
+        assert game.call(action)["error_type"] == "TimeoutError"
+        assert calls == ["connect", "probe"]
+    game.instance.namespace.nearest.assert_called_once()
+
+
+def test_paired_package_versions_match():
+    from importlib.metadata import version
+
+    locked = (ROOT / "task-template/environment/requirements.lock").read_text()
+    for name in ("pydantic", "pydantic-core"):
+        assert f"{name}=={version(name)}\n" in locked

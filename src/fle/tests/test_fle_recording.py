@@ -273,12 +273,14 @@ async def test_saved_response_replay_never_constructs_a_provider(tmp_path, monke
 
 
 @pytest.mark.parametrize("model_name", ["google/model", "openrouter/model"])
-def test_model_construction_uses_provider_defaults(tmp_path, monkeypatch, model_name):
+def test_model_construction_matches_controlled_solver(
+    tmp_path, monkeypatch, model_name
+):
     inspect = ModuleType("inspect_ai.model")
     inspect.get_model = Mock(return_value=SimpleNamespace())
     monkeypatch.setitem(sys.modules, "inspect_ai.model", inspect)
     recording.RecordedModel(tmp_path, model_name)
-    inspect.get_model.assert_called_once_with(model_name)
+    inspect.get_model.assert_called_once_with(model_name, transforms=["middle-out"])
 
 
 @pytest.mark.parametrize("use_replay", [True, False])
@@ -401,7 +403,9 @@ def test_baseline_recorder_wiring_uses_only_explicit_server_and_mock_harness(
         inspect_model.get_model.assert_not_called()
         native_get_model.assert_not_called()
     else:
-        inspect_model.get_model.assert_called_once_with("google/model")
+        inspect_model.get_model.assert_called_once_with(
+            "google/model", transforms=["middle-out"]
+        )
         native_get_model.assert_called_once_with(provider_option="unchanged")
     game.close.assert_called_once()
 

@@ -240,6 +240,11 @@ class Backend:
             # Confirm the game is alive before returning ordinary tool feedback.
             signal.setitimer(signal.ITIMER_REAL, 5)
             try:
+                # The alarm can interrupt recv mid-frame. Reconnect the same
+                # client shared by the tools before probing, without replaying
+                # the action. FLE can wrap a TimeoutError in another exception.
+                if isinstance(error, TimeoutError) or time.monotonic() >= self.deadline:
+                    self.instance.rcon_client.connect()
                 self.instance.get_elapsed_ticks()
             except Exception as connection_error:
                 self.failure = "Lost connection to the Factorio service"

@@ -58,6 +58,8 @@ uv run --project src/fle --extra agent harbor trial start \
 ```
 
 Set the provider key in the invoking environment, not in task files.
+The controlled agent requests the upstream `middle-out` transform and records it for replay. A restarted executor loses Python state. The CLI reports this in its response and the controlled agent invalidates the run.
+
 The controlled agent defaults to 64 steps, 4096 response tokens and minimal
 reasoning. `--agent-kwarg max_steps=8 --agent-timeout 600` limits a smoke run,
 which is not eligible for full-budget parity. Other Harbor terminal agents can
