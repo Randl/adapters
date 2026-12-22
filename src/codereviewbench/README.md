@@ -23,7 +23,7 @@ across PRs. Averaging per-PR F2 scores is incorrect.
 - Pinned PR commits, title/body, upstream evaluator and ground truth. SHA-256
   checks reject modified upstream files, including with `--source-dir`.
 - Offline, unprivileged agent environment containing only the current tracked
-  source tree and the required base-to-head diff; no Git objects or history.
+  source tree and the PR diff from the pinned merge base to the head; no Git objects or history.
 - Separate verifier container; only the submitted JSON crosses into verification.
 - Standard Harbor YAML configs for parity and ground-truth oracle experiments.
 
@@ -209,6 +209,10 @@ the host. GitHub and other internet destinations remain blocked during review.
 Only the separate verifier receives judge credentials and its allowlist
 contains only the judge endpoint.
 
+The manifest records the GitHub comparison merge base for each pinned base/head pair.
+Nine branches diverged from the base branch. Regenerate existing datasets with
+`--overwrite` before collecting results.
+
 Multi-stage builds copy only tracked PR-head files and the review diff into the
 final image. There are no Git objects, remotes, refs, reflogs, alternate checkouts
 or source-stage layers in that image. Current repository Markdown, tests and
@@ -263,7 +267,7 @@ an empty review. The standalone offline image check is:
 
 ```bash
 docker run --rm --network none -i --entrypoint python IMAGE \
-  - < src/codereviewbench/audit.py
+  - < src/codereviewbench/src/codereviewbench/audit.py
 ```
 
 ## Troubleshooting

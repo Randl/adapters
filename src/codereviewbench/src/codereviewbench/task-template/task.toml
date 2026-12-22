@@ -8,6 +8,7 @@ authors = [{name = "Martian"}]
 [metadata]
 source_revision = "e616e849755441da38f18bf3adba2c9583b03803"
 base_commit = "{base}"
+merge_base_commit = "{merge_base}"
 head_commit = "{head}"
 
 [agent]

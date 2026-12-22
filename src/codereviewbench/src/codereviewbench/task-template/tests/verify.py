@@ -67,10 +67,6 @@ async def main() -> None:
     )
     Path("/logs/verifier/evaluation.json").write_text(json.dumps(evaluation, indent=2))
     Path("/logs/verifier/reward.json").write_text(json.dumps(rewards))
-    tp, fp, fn = (rewards[f"core_{key}"] for key in ("tp", "fp", "fn"))
-    Path("/logs/verifier/reward.txt").write_text(
-        str(5 * tp / (5 * tp + fp + 4 * fn) if tp else 0)
-    )
 
 
 if __name__ == "__main__":

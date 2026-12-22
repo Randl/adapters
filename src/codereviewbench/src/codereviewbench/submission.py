@@ -16,7 +16,10 @@ def load_submission(path: Path) -> list[str]:
         payload = stream.read(1_000_001)
     if len(payload) > 1_000_000:
         raise ValueError("Oversized submission")
-    values = json.loads(payload)
+    try:
+        values = json.loads(payload)
+    except RecursionError as error:
+        raise ValueError("Excessively nested submission") from error
     if not isinstance(values, list) or len(values) > 500:
         raise ValueError("Expected at most 500 review candidates")
     if any(not isinstance(v, str) for v in values):

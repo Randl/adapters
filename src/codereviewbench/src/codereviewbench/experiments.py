@@ -46,6 +46,20 @@ def source_files(source: Path) -> dict[str, bytes]:
     return files
 
 
+def validate_dedup_log(log: str) -> None:
+    summaries = [
+        line.strip()
+        for line in log.splitlines()
+        if line.strip().startswith("Fallbacks :")
+        or line.strip() == "Nothing to process."
+    ]
+    if summaries not in (
+        ["Fallbacks : 0  (all-singletons, no dedup applied)"],
+        ["Nothing to process."],
+    ):
+        raise RuntimeError("Upstream dedup fallback; discard this repetition")
+
+
 def resolve_harbor_version(requested: str | None) -> str:
     if requested is None:
         try:
@@ -82,10 +96,19 @@ def prepare(
     base = yaml.safe_load(config.read_text())
     if len(base["agents"]) != 1 or base.get("n_attempts", 1) != 1:
         raise ValueError("Prepare one agent with one attempt per paired repetition")
-    judges = [
-        tomllib.loads((tasks / name / "task.toml").read_text())["verifier"]["env"]
-        for name in sorted(expected)
-    ]
+    judges = []
+    for row in records:
+        name = "codereviewbench-" + row["id"]
+        task = tomllib.loads((tasks / name / "task.toml").read_text())
+        metadata = task.get("metadata", {})
+        if (
+            metadata.get("merge_base_commit") != row["merge_base"]
+            or metadata.get("head_commit") != row["head"]
+        ):
+            raise ValueError(
+                f"Stale PR diff for {name}. Regenerate tasks with --overwrite."
+            )
+        judges.append(task["verifier"]["env"])
     if any(j != judges[0] for j in judges):
         raise ValueError("All tasks must have identical judge configuration")
     judge = {**judges[0], **base.get("verifier", {}).get("env", {})}
@@ -464,8 +487,7 @@ def upstream(
         )
     # Native dedup falls back to singletons. Reject degraded runs symmetrically.
     log = (output / "step2_5_dedup_candidates.log").read_text()
-    if "Fallbacks : 0 " not in log and "Nothing to process." not in log:
-        raise RuntimeError("Upstream dedup fallback; discard this repetition")
+    validate_dedup_log(log)
     evaluations = json.loads((model_dir / "evaluations.json").read_text())
     if set(evaluations) != set(submissions) or any(
         TOOL not in rows

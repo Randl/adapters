@@ -602,3 +602,42 @@ def test_empty_candidates_match_upstream(tmp_path):
         path.write_text(json.dumps(invalid))
         with pytest.raises(ValueError):
             load_submission(path)
+
+
+def test_excessive_submission_nesting(tmp_path):
+    from codereviewbench.submission import load_submission
+
+    path = tmp_path / "review.json"
+    path.write_text("[" * 10_000 + "]" * 10_000)
+    with pytest.raises(ValueError):
+        load_submission(path)
+
+
+def test_require_exact_dedup_summary():
+    from codereviewbench.experiments import validate_dedup_log
+
+    summary = "  Fallbacks : 0  (all-singletons, no dedup applied)"
+    validate_dedup_log(f"start\n{summary}\n")
+    validate_dedup_log("Nothing to process.\n")
+    for log in (
+        "",
+        "prefix Nothing to process.",
+        "prefix " + summary,
+        summary + "extra",
+        "Fallbacks : 1\n" + summary,
+    ):
+        with pytest.raises(RuntimeError):
+            validate_dedup_log(log)
+
+
+def test_prepare_rejects_legacy_diffs(tasks, source, tmp_path):
+    config = tasks / "codereviewbench-keycloak-keycloak-36880/task.toml"
+    config.write_text(config.read_text().replace("merge_base_commit", "old_commit"))
+    with pytest.raises(ValueError, match="Stale PR diff"):
+        prepare(
+            tasks,
+            source,
+            tmp_path / "experiments",
+            PACKAGE.parents[1] / "codereviewbench-parity.yaml",
+            harbor_version="0.30.0",
+        )

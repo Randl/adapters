@@ -136,3 +136,21 @@ def test_micro_metric():
     assert result["core_f2"] == 5 / 41
     with pytest.raises(ValueError):
         aggregate([rows[0], None])
+
+
+def test_pr_diffs_are_pinned_to_github_merge_bases(generated):
+    manifest = json.loads((PACKAGE / "prs.json").read_text())
+    assert sum(r["base"] != r["merge_base"] for r in manifest) == 9
+    for row in manifest:
+        task = generated / f"codereviewbench-{row['id']}"
+        metadata = tomllib.loads((task / "task.toml").read_text())["metadata"]
+        assert metadata["base_commit"] == row["base"]
+        assert metadata["merge_base_commit"] == row["merge_base"]
+        dockerfile = (task / "environment/Dockerfile").read_text()
+        assert (
+            f"git fetch --depth 1 origin {row['head']} {row['merge_base']}"
+            in dockerfile
+        )
+        assert (
+            f"git diff --no-ext-diff {row['merge_base']} {row['head']} >" in dockerfile
+        )

@@ -154,6 +154,7 @@ class CodeReviewBenchAdapter:
                 "{task_id}": task_id,
                 "{repo}": row["repo"],
                 "{base}": row["base"],
+                "{merge_base}": row["merge_base"],
                 "{head}": row["head"],
                 "{title}": row["title"],
                 "{body}": row["body"],
