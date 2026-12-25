@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from .judge_client import parse_temperature
 
-REVISION = "e616e849755441da38f18bf3adba2c9583b03803"
+REVISION = "ad167134516e1f1781484bce73ec4e059a3c27b3"
 PACKAGE = Path(__file__).parent
 TEMPLATE = PACKAGE / "task-template"
 MODULES = [

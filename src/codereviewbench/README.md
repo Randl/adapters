@@ -8,7 +8,7 @@ Keycloak and Sentry. It retains all 173 golden comments (139 strict / 158 core /
 173 all). The online benchmark is excluded.
 
 Upstream: [CodeReviewBench](https://github.com/withmartian/code-review-benchmark),
-revision `e616e849755441da38f18bf3adba2c9583b03803`.
+revision `ad167134516e1f1781484bce73ec4e059a3c27b3`.
 
 ## What is CodeReviewBench (offline)?
 
@@ -146,7 +146,7 @@ Prepare both experiments, starting in this adapter directory:
 ```bash
 # Obtain the exact upstream snapshot once; it stays on the host.
 git clone https://github.com/withmartian/code-review-benchmark /tmp/crb-upstream
-git -C /tmp/crb-upstream checkout e616e849755441da38f18bf3adba2c9583b03803
+git -C /tmp/crb-upstream checkout ad167134516e1f1781484bce73ec4e059a3c27b3
 
 uv run codereviewbench --source-dir /tmp/crb-upstream \
   --output-dir ../../datasets/codereviewbench --overwrite

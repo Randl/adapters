@@ -154,3 +154,28 @@ def test_pr_diffs_are_pinned_to_github_merge_bases(generated):
         assert (
             f"git diff --no-ext-diff {row['merge_base']} {row['head']} >" in dockerfile
         )
+
+
+@pytest.mark.parametrize("order", [("high", "low"), ("low", "high")])
+def test_multiple_matches_are_not_false_positives(generated, monkeypatch, order):
+    module = verifier(generated, monkeypatch)
+    problem = {"url": "PR", "golden_comments": [{"comment": "bug", "category": "bug"}]}
+
+    class Judge:
+        async def match_comment(self, golden, candidate):
+            return {
+                "match": candidate != "unrelated",
+                "confidence": 0.9 if candidate == "high" else 0.7,
+            }
+
+    class Dedup:
+        async def dedup_candidates(self, candidates, prompt):
+            return [[i] for i in range(len(candidates))]
+
+    for extra in ([], ["unrelated"]):
+        _, rewards = asyncio.run(
+            module.evaluate(problem, [*order, *extra], Judge(), Dedup())
+        )
+        assert rewards["core_tp"] == 1
+        assert rewards["core_fn"] == 0
+        assert rewards["core_fp"] == len(extra)
