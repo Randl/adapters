@@ -139,14 +139,23 @@ def test_prepare_jobs_and_missing_results(tmp_path, generated, source):
 
     _, roms = generated
     dataset = tmp_path / "parity"
-    VideoGameBenchAdapter(dataset, roms, source, split="parity").run()
+    parity = Path(__file__).parents[1] / "experiments/parity.yaml"
+    settings = Settings.from_dict(yaml.safe_load(parity.read_text()))
+    assert settings.max_steps == 15000 and settings.agent_timeout_sec == 172800
+    assert settings.max_cost == 50 and settings.temperature == 0.7
+    VideoGameBenchAdapter(
+        dataset, roms, source, split="parity", settings=settings
+    ).run()
     output = tmp_path / "experiment"
     prepare(dataset, output, 3, "parity", 1, "openai/gpt-5")
     for path in output.glob("*.yaml"):
         JobConfig.model_validate(yaml.safe_load(path.read_text()))
     plan = json.loads((output / "plan.json").read_text())
     assert len(plan["attempts"]) == 42
-    assert plan["budget_usd_nominal"] == 1260
+    assert plan["budget_usd_nominal"] == 2100
+    assert plan["settings"]["model"] == "gpt-6-luna"
+    assert set(plan["scored_games"]) == set(TEST_GAMES)
+    assert plan["trajectory_only_games"] == []
     with pytest.raises(ValueError, match="Missing tasks"):
         summarize(output / "plan.json", output / "summary.json")
 
@@ -218,6 +227,8 @@ def test_summary_statistics_and_signature(tmp_path, generated, source):
                     "status": "completed",
                     "checkpoint_count": manifest["checkpoint_count"],
                     "completion": int(index < run),
+                    "budget_exhausted_at_step": 14 if index == 0 and run == 1 else None,
+                    "cost": 50.01,
                 }
                 path = output / side / f"run-{run}" / task.name / "result.json"
                 path.parent.mkdir(parents=True)
@@ -228,6 +239,10 @@ def test_summary_statistics_and_signature(tmp_path, generated, source):
     summarize(output / "plan.json", summary)
     result = json.loads(summary.read_text())
     assert result["ranges_overlap"]
+    for side in ("original", "harbor"):
+        assert result["sides"][side]["budget_exhausted"] == [
+            {"run": 1, "task_id": tasks[0].name, "step": 14, "cost_usd": 50.01}
+        ]
     assert result["sides"]["original"]["mean"] == pytest.approx(2 / 7)
     assert result["sides"]["original"]["sample_sem"] == pytest.approx(1 / (7 * 3**0.5))
     # Never include a forged completion in the experiment aggregate.
@@ -237,3 +252,83 @@ def test_summary_statistics_and_signature(tmp_path, generated, source):
     path.write_text(json.dumps(record))
     with pytest.raises(ValueError, match="Untrusted"):
         summarize(output / "plan.json", summary)
+
+
+@pytest.mark.parametrize(
+    "game,side",
+    [("kirby", "capped"), ("doom2", "capped"), ("kirby", "provider_failure")],
+)
+def test_budget_and_provider_outcomes(
+    tmp_path, generated, source, game, side, monkeypatch
+):
+    _, roms = generated
+    dataset = tmp_path / "trial"
+    VideoGameBenchAdapter(
+        dataset,
+        roms,
+        source,
+        task_ids=[game],
+        settings=Settings(max_steps=3, max_cost=0.0, record_video=False),
+    ).run()
+    task = next(dataset.iterdir())
+    root = task / "environment/game"
+    output = tmp_path / "probe.json"
+    subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("harness_probe.py")),
+            str(root),
+            side,
+            str(output),
+        ],
+        check=True,
+        timeout=90,
+        capture_output=True,
+    )
+    probe = json.loads(output.read_text())
+    assert probe["requests"] == [
+        {"model": "gpt-6-luna", "temperature": 0.7, "reasoning_effort": "none"}
+    ]
+    monkeypatch.syspath_prepend(str(task / "tests"))
+    spec = importlib.util.spec_from_file_location(
+        "verify_game", task / "tests/verify.py"
+    )
+    assert spec and spec.loader
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    logs = tmp_path / "verifier"
+    logs.mkdir()
+    paths = {
+        "/tests/manifest.json": task / "tests/manifest.json",
+        "/tests/result.key": task / "tests/result.key",
+        "/state/result.json": output.with_suffix("") / "result.json",
+        "/logs/verifier/result.json": logs / "result.json",
+        "/logs/verifier/reward.txt": logs / "reward.txt",
+    }
+    monkeypatch.setattr(verifier, "Path", paths.__getitem__)
+    result = probe["result"]
+    if side == "provider_failure":
+        assert result["status"] == "infrastructure_error"
+        assert result["budget_exhausted_at_step"] is None
+        with pytest.raises(RuntimeError, match="model client failed"):
+            verifier.main()
+        assert not (logs / "reward.txt").exists()
+        return
+    verifier.main()
+    assert float((logs / "reward.txt").read_text()) == 1
+    assert result["status"] == "completed" and result["steps"] == 3
+    assert result["budget_exhausted_at_step"] == 2
+    assert result["cost"] == 0.01
+    assert len(probe["actions"]) == 3
+    for action in probe["actions"][1:]:
+        assert action[0] == ("noop" if game == "kirby" else None)
+
+
+def test_full_plan_retains_trajectory_only_games(tmp_path, generated):
+    dataset, _ = generated
+    output = tmp_path / "full"
+    prepare(dataset, output, 1, "oracle", 1, "openai/gpt-5")
+    plan = json.loads((output / "plan.json").read_text())
+    assert len(plan["attempts"]) == plan["task_count"] == 20
+    assert set(plan["scored_games"]) == {*TEST_GAMES, "super_mario_land"}
+    assert set(plan["trajectory_only_games"]) == set(DEV_GAMES) - {"super_mario_land"}

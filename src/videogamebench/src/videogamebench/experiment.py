@@ -10,7 +10,6 @@ import sys
 from pathlib import Path
 
 import yaml
-
 from videogamebench_replayers.runtime.evidence import verify
 
 from .settings import DEV_GAMES, PARITY_GAMES, TEST_GAMES
@@ -47,7 +46,7 @@ def prepare(dataset, output, runs, kind, concurrency, compatibility_model):
         ],
         "environment": {"type": "docker", "delete": True},
         "n_concurrent_trials": concurrency,
-        "n_attempts": 1,
+        "n_samples": 1,
     }
     commands = []
     ledger = []
@@ -124,7 +123,11 @@ def prepare(dataset, output, runs, kind, concurrency, compatibility_model):
         * len(tasks)
         * settings["max_cost"]
         * (2 if kind == "parity" else 1),
-        "budget_note": "Upstream checks cost before each call and can overshoot by one request; infrastructure failures produce no score",
+        "budget_note": "Upstream can overshoot by one request. Capped runs retain their score and are flagged in the summary. Provider failures produce no score.",
+        "scored_games": [m["game"] for m in manifests if m["checkpoint_count"]],
+        "trajectory_only_games": [
+            m["game"] for m in manifests if not m["checkpoint_count"]
+        ],
         "manifests": manifests,
         "attempts": ledger,
     }
@@ -186,6 +189,7 @@ def summarize(plan_path, output):
     report = {"kind": plan["kind"], "metric": plan["metric"], "sides": {}}
     for side in ("original", "harbor"):
         scores = []
+        capped = []
         for run in range(1, plan["runs_per_side"] + 1):
             found = {}
             for file in (root / side / f"run-{run}").rglob("result.json"):
@@ -209,9 +213,20 @@ def summarize(plan_path, output):
                 raise ValueError(
                     f"Missing tasks for {side} run {run}: {expected.keys() - found.keys()}"
                 )
+            for task_id, record in found.items():
+                if record.get("budget_exhausted_at_step") is not None:
+                    capped.append(
+                        {
+                            "run": run,
+                            "task_id": task_id,
+                            "step": record["budget_exhausted_at_step"],
+                            "cost_usd": record["cost"],
+                        }
+                    )
             scores.append(statistics.mean(r["completion"] for r in found.values()))
         report["sides"][side] = {
             "runs": scores,
+            "budget_exhausted": capped,
             "mean": statistics.mean(scores),
             "sample_sem": statistics.stdev(scores) / math.sqrt(len(scores))
             if len(scores) > 1

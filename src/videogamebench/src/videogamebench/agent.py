@@ -8,7 +8,7 @@ from harbor.agents.base import BaseAgent
 
 class VideoGameBenchAgent(BaseAgent):
     def __init__(
-        self, *args, api_key_env="OPENAI_API_KEY", timeout_sec=86400, **kwargs
+        self, *args, api_key_env="OPENAI_API_KEY", timeout_sec=172800, **kwargs
     ):
         super().__init__(*args, **kwargs)
         self.api_key_env = api_key_env

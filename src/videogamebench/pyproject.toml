@@ -6,11 +6,11 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "PyYAML==6.0.3",
-    "videogamebench-replayers @ git+https://github.com/Randl/videogamebench-replayers.git@2d99b7ed39c7ce63dbb7222909840d525e9c54fa",
+    "videogamebench-replayers @ git+https://github.com/Randl/videogamebench-replayers.git@e2f17039c7309f1b8b96b8b7da2d4ffebffbbc24",
 ]
 
 [project.optional-dependencies]
-harbor = ["harbor==0.24.0"]
+harbor = ["harbor>=0.31.0"]
 checkpoints = ["Pillow==12.0.0", "ImageHash==4.3.2", "imageio-ffmpeg==0.6.0", "yt-dlp>=2025.3.31"]
 runtime = ["numpy", "pyboy==2.6.1", "pygame", "Pillow==12.0.0", "ImageHash==4.3.2", "pydantic", "tqdm", "rich", "gymnasium", "opencv-python-headless", "openai", "anthropic", "playwright", "litellm", "python-dotenv"]
 

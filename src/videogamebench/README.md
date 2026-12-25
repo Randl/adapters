@@ -71,7 +71,7 @@ importable. From the adapter directory:
 
 ```bash
 uv sync --extra harbor --extra runtime
-uv run harbor run -c run_videogamebench.yaml
+uv run --extra harbor harbor run -c run_videogamebench.yaml
 ```
 
 The reference YAML uses `datasets/videogamebench` relative to the current working
@@ -82,8 +82,8 @@ Prepared parity YAMLs use absolute paths.
 ### Running Individual Trial
 
 ```bash
-uv run harbor trial start -p datasets/videogamebench/TASK_ID -a oracle
-uv run harbor trial start -p datasets/videogamebench/TASK_ID -a codex -m openai/gpt-5
+uv run --extra harbor harbor trial start -p datasets/videogamebench/TASK_ID -a oracle
+uv run --extra harbor harbor trial start -p datasets/videogamebench/TASK_ID -a codex -m openai/gpt-5
 ```
 
 The custom agent is `videogamebench.agent:VideoGameBenchAgent`. It executes the
@@ -117,8 +117,10 @@ uv run videogamebench --rom-dir /absolute/path/to/roms --task-ids doom2 kirby \
 override any field using YAML scalar syntax. Unknown settings fail. Controls cover
 mode; steps, frames, delays and threshold; model, temperature, tokens, history,
 context, screenshots, cost, API base and API-key environment variable; optional
-Python/NumPy seed; server port; image, CPUs, memory, storage and timeouts. Defaults
-preserve effective upstream values. Upstream-internal emulator behavior (such as
+Python/NumPy seed; server port; image, CPUs, memory, storage and timeouts. The default model is
+`gpt-6-luna`. Select a different model with `--set model=MODEL` when generating
+both sides. Regenerate older tasks in a fresh directory so their settings and
+runtime match. Upstream-internal emulator behavior (such as
 boot frames and DOS Lite's forced three screenshots) stays in pinned upstream
 code. Changing those requires a separate source revision, not a silent override.
 
@@ -131,7 +133,7 @@ remain explicit oracle prerequisites.
 ## Comparison with Original Benchmark (Parity)
 
 **Prepared, not executed.** Selected setting: seven public test games, Lite,
-VG-Agent at the pinned revision, `gpt-4o-2024-08-06`, 15,000 steps, 15 action frames,
+VG-Agent at the pinned revision, `gpt-6-luna`, 15,000 steps, 15 action frames,
 temperature 0.7, 1,024 output tokens, 20-message context, 4,000 history tokens,
 upstream thresholds, and three independent repetitions on each side. See
 `experiments/parity.yaml`. No seed is imposed by default because upstream does not
@@ -139,20 +141,26 @@ set one. Dependencies, source, game assets and effective settings must match.
 
 | Agent | Model | Metric | Number of Runs | Dataset Size | Original Benchmark Performance | Harbor Adapter Performance |
 |-------|-------|--------|----------------|--------------|--------------------------------|----------------------------|
-| vgagent@faab531 | gpt-4o-2024-08-06 | Final-checkpoint completion | 3 planned | 7 (35%) | Not measured | Not measured |
+| vgagent@faab531 | gpt-6-luna | Final-checkpoint completion | 3 planned | 7 (35%) | Not measured | Not measured |
 
 ```bash
 uv run videogamebench --rom-dir /absolute/path/to/roms --split parity \
   --settings experiments/parity.yaml --output-dir datasets/parity
-uv run videogamebench-experiment prepare --dataset datasets/parity \
+uv run --extra harbor videogamebench-experiment prepare --dataset datasets/parity \
   --output experiments/prepared-parity --runs 3 --kind parity
 ```
 
 Preparation creates `plan.json` with an attempt ledger, matched Harbor YAMLs,
 `run.sh`, an oracle validation config, and a CLI compatibility config. Inspect the
-plan before running. Its nominal upstream model-cost allowance is $1,260 total
-(7 games × 3 repetitions × 2 sides × $30); upstream checks the cap before a call
-and can overshoot by one request. No API spending has occurred here.
+plan before running. The nominal model allowance is $2,100 total
+(7 games × 3 repetitions × 2 sides × $50 per episode). Both sides allow 48 hours
+per episode. The upstream client checks cost before each request and can
+overshoot the allowance by one request. These are planning limits. The model
+experiment has incurred no spend.
+
+Both runners set `reasoning_effort=none` for Luna to preserve temperature 0.7.
+Other models retain their normal request options. The prompts, screenshot
+history, evaluator steps and scoring rules stay the same on both sides.
 
 After team coordination and provisioning the key named by `api_key_env`, start
 with a separate diagnostic dataset using a small `max_steps`, inspect both sides,
@@ -160,7 +168,7 @@ then run the prepared full repetitions:
 
 ```bash
 bash experiments/prepared-parity/run.sh
-uv run harbor run -c experiments/prepared-parity/harbor-compatibility.yaml
+uv run --extra harbor harbor run -c experiments/prepared-parity/harbor-compatibility.yaml
 uv run videogamebench-experiment summarize \
   --plan experiments/prepared-parity/plan.json \
   --output experiments/prepared-parity/summary.json
@@ -185,8 +193,9 @@ the result upload. No dataset/result PR or registry publication exists yet.
 **Coverage and assets.** All seven public test games have released checkpoints.
 Among the thirteen dev games, only Super Mario Land does. The remaining twelve
 are runnable and collect trajectories, but the verifier explicitly reports
-missing upstream grading data without writing a reward. They are not silently
-assigned failure/success scores. The three secret games need upstream release.
+missing upstream grading data without writing a reward. The full plan lists
+`scored_games` and `trajectory_only_games` separately. Harbor 0.31 excludes
+missing rewards from the mean. Check the ledger for missing expected scores. The three secret games need upstream release.
 
 | Split | Platform | Games |
 |-------|----------|-------|
@@ -232,9 +241,14 @@ identity remain stable. Never publish generated private keys with a live service
 Two symmetric security changes are applied at runtime: the upstream Game Boy
 parser's `eval` becomes `ast.literal_eval` (same valid literal actions, no Python
 execution), and its DOS web server only serves its game page/config/local bundle,
-preventing filesystem browsing into private checkpoints. Provider `Error:` replies
-and prematurely terminated loops produce infrastructure errors rather than scored
-zeros. Invalid model action parsing otherwise keeps upstream behavior. An
+preventing filesystem browsing into private checkpoints. When the upstream client
+reports that accumulated spend exceeds `max_cost`, its action parsers produce
+no-ops for the remaining steps. The verifier still scores the episode. The signed
+result records total cost and `budget_exhausted_at_step` (the first blocked step,
+one-based, or null). The parity summary lists capped episodes under each side's
+`budget_exhausted` field and keeps their scores in the aggregate. Provider
+failures and prematurely terminated loops produce infrastructure errors and
+leave the reward unset. Invalid model action parsing otherwise keeps upstream behavior. An
 explicit API base also sets LiteLLM's global route because upstream otherwise
 ignores it for some providers. These changes apply equally to both parity sides.
 Python/model dependency versions are pinned for the new experiment; the upstream
@@ -248,7 +262,7 @@ model/human candidate collection across all public games:
 ```bash
 uv run videogamebench --rom-dir /absolute/path/to/roms \
   --settings experiments/oracle.yaml --output-dir datasets/oracle
-uv run videogamebench-experiment prepare --dataset datasets/oracle \
+uv run --extra harbor videogamebench-experiment prepare --dataset datasets/oracle \
   --output experiments/prepared-oracle --kind oracle --runs 1
 # Once candidate collection is authorized:
 bash experiments/prepared-oracle/run.sh
@@ -257,7 +271,7 @@ uv run videogamebench-experiment export-oracles \
 uv run videogamebench --rom-dir /absolute/path/to/roms \
   --settings experiments/oracle.yaml --oracle-dir oracle-candidates \
   --output-dir datasets/oracle --overwrite
-uv run harbor run -c experiments/prepared-oracle/harbor-oracle.yaml
+uv run --extra harbor harbor run -c experiments/prepared-oracle/harbor-oracle.yaml
 ```
 
 Export takes the first observed completed candidate per game, only for oracle
@@ -323,7 +337,7 @@ uv run videogamebench --task-ids super_mario_land \
   --rom-dir /absolute/path/to/roms \
   --settings experiments/oracle-super-mario-land.yaml \
   --oracle-dir oracle-inputs --output-dir datasets/mario-oracle
-uv run harbor trial start \
+uv run --extra harbor harbor trial start \
   -p datasets/mario-oracle/videogamebench-super-mario-land-lite -a oracle
 ```
 
@@ -369,15 +383,15 @@ are reported separately as `video_error`, without altering gameplay scores.
 
 Python 3.12+, uv, Docker Compose, network access to package/browser/game hosts,
 licensed game assets, and API credentials for model runs. Harbor is an external
-optional dependency pinned to 0.24.0; it is not vendored. Install the `harbor` and
+optional dependency requiring version 0.31.0 or newer. Install the `harbor` and
 `runtime` extras for experiment execution and contract tests. Docker installs the
 same runtime dependency export from `uv.lock`, plus Chromium and Xvfb.
 
 ```bash
-VIDEOGAMEBENCH_SOURCE=/path/to/pinned/upstream uv run pytest tests
+VIDEOGAMEBENCH_SOURCE=/path/to/pinned/upstream uv run --all-extras pytest tests
 uv run ruff check .
 uv run ruff format --check .
-uv run ty check
+uv run --all-extras ty check
 # From the repository root:
 python3 scripts/validate_adapter.py videogamebench
 ```

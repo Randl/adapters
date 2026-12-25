@@ -4,7 +4,6 @@ import os
 import sys
 from pathlib import Path
 
-
 if __name__ == "__main__":
     client = Path(__file__).with_name("client") / "play.py"
     os.execv(

@@ -114,13 +114,37 @@ async def response(self, system_message, messages, image_data=None):
     )
 
 
-LLMClient.generate_response = response
+if side in ("capped", "provider_failure"):
+    # Exercise the real upstream pre-call cap and both action parsers. No network.
+    import litellm
+
+    async def completion(**kwargs):
+        requests.append(
+            {k: kwargs[k] for k in ("model", "temperature", "reasoning_effort")}
+        )
+        if side == "provider_failure":
+            raise RuntimeError("simulated provider outage")
+        if manifest["emulator"] == "gba":
+            content = "```actions\n['RIGHT']\n```"
+        else:
+            content = json.dumps({"action": "press_key", "action_input": "ArrowRight"})
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+        )
+
+    litellm.acompletion = completion
+    litellm.completion_cost = lambda **kwargs: 0.01
+    litellm.utils.trim_messages = lambda messages, *args, **kwargs: messages
+else:
+    LLMClient.generate_response = response
+
 result = None
-if side == "instrumented":
+if side != "baseline":
     from session import Session
 
     session = Session(root, output.with_suffix(""))
     session.started = True
+    session.completed = side in ("capped", "provider_failure")
     session.controller = "vgagent"
     session.run(None, None)
     from src.llm.utils import parse_actions_response
