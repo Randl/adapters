@@ -114,6 +114,7 @@ class FleAdapter:
         oracle_dir: Path | None = None,
         quota: int | None = None,
         quota_multiplier: float | None = None,
+        network_profile: str = "harbor",
     ):
         if limit is not None and limit < 1:
             raise ValueError("--limit must be positive")
@@ -127,6 +128,9 @@ class FleAdapter:
             or quota_multiplier <= 0
         ):
             raise ValueError("--quota-multiplier must be positive and finite")
+        if network_profile not in ("harbor", "docker-offline"):
+            raise ValueError("Invalid network profile")
+        self.network_profile = network_profile
         self.output_dir = output_dir.resolve()
         self.source_dir = source_dir
         self.limit = limit
@@ -232,6 +236,17 @@ class FleAdapter:
                 raise ValueError(f"Refusing symlink output: {destination}")
             if destination.exists():
                 if not self.overwrite:
+                    previous = destination / "manifest.json"
+                    if (
+                        previous.is_file()
+                        and json.loads(previous.read_text()).get(
+                            "network_profile", "harbor"
+                        )
+                        != self.network_profile
+                    ):
+                        raise ValueError(
+                            "Different network profile at destination. Use a new output directory or --overwrite"
+                        )
                     continue
                 previous = destination / "manifest.json"
                 if (
@@ -251,6 +266,7 @@ class FleAdapter:
             (environment / "upstream.tar").write_bytes(archive)
             manifest = {
                 "adapter": "fle",
+                "network_profile": self.network_profile,
                 "upstream_commit": UPSTREAM_COMMIT,
                 "source_sha256": archive_hash,
                 "seed": 44340,
@@ -280,10 +296,31 @@ class FleAdapter:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source / "fle" / filename, target)
             shutil.copyfile(source / "LICENSE", environment / "public" / "LICENSE")
-            for filename in ("task.toml", "instruction.md"):
+            offline = self.network_profile == "docker-offline"
+            if offline:
+                (destination / "tests/docker-compose.yaml").write_text(
+                    "services:\n  main:\n    network_mode: none\n"
+                )
+                # Check isolation even if a backend ignores the Compose overrides.
+                for directory in (public.parent, destination / "tests"):
+                    shutil.copyfile(
+                        RUNTIME / "require_offline.py", directory / "require_offline.py"
+                    )
+            network = {
+                "agent_policy": ""
+                if offline
+                else 'network_mode = "allowlist"\nallowed_hosts = []',
+                "verifier_policy": "" if offline else 'network_mode = "no-network"',
+                "main_network": "network_mode: none" if offline else "",
+            }
+            for filename in (
+                "task.toml",
+                "instruction.md",
+                "environment/docker-compose.yaml",
+            ):
                 path = destination / filename
                 content = path.read_text()
-                for key, value in {**manifest, "task_id": task_id}.items():
+                for key, value in {**manifest, **network, "task_id": task_id}.items():
                     rendered = (
                         str(value).lower() if isinstance(value, bool) else str(value)
                     )

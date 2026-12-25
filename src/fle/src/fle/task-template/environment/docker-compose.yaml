@@ -1,5 +1,6 @@
 services:
   main:
+    {{main_network}}
     build:
       context: .
       dockerfile: Dockerfile

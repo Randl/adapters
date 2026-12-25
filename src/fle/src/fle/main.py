@@ -13,6 +13,12 @@ def main() -> None:
     parser.add_argument("--limit", type=int)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--task-ids", nargs="+")
+    parser.add_argument(
+        "--network-profile",
+        choices=("harbor", "docker-offline"),
+        default="harbor",
+        help="Use Harbor egress policies or static Docker isolation for host-driven agents",
+    )
     targets = parser.add_mutually_exclusive_group()
     targets.add_argument(
         "--quota", type=int, help="Positive absolute throughput target"

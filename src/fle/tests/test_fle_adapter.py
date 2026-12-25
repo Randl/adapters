@@ -885,3 +885,43 @@ def test_paired_package_versions_match():
     locked = (ROOT / "task-template/environment/requirements.lock").read_text()
     for name in ("pydantic", "pydantic-core"):
         assert f"{name}=={version(name)}\n" in locked
+
+
+def test_docker_offline_isolates_both_containers(source, tmp_path):
+    output = tmp_path / "tasks"
+    (task,) = adapter.FleAdapter(
+        output, source_dir=source, limit=1, network_profile="docker-offline"
+    ).run()
+    config = tomllib.loads((task / "task.toml").read_text())
+    assert config["metadata"]["network_profile"] == "docker-offline"
+    assert "network_mode" not in config["agent"]
+    assert "allowed_hosts" not in config["agent"]
+    assert "network_mode" not in config["verifier"]["environment"]
+    assert config["verifier"]["environment_mode"] == "separate"
+    assert config["verifier"]["collect"][0]["service"] == "bridge"
+    for directory in ("environment", "tests"):
+        compose = (task / directory / "docker-compose.yaml").read_text()
+        assert compose.startswith("services:\n  main:\n    network_mode: none\n")
+    assert (task / "environment/public/require_offline.py").read_bytes() == (
+        task / "tests/require_offline.py"
+    ).read_bytes()
+    compose = (task / "environment/docker-compose.yaml").read_text()
+    assert "gameplay:/run/fle-game:ro" in compose
+    assert compose.count("networks: [simulation]") == 2 and "internal: true" in compose
+    with pytest.raises(ValueError, match="Different network profile"):
+        adapter.FleAdapter(output, source_dir=source, limit=1).run()
+    with pytest.raises(ValueError, match="Invalid network profile"):
+        adapter.FleAdapter(output, network_profile="public")
+
+
+def test_network_guard_rejects_live_interfaces(tmp_path, monkeypatch):
+    guard = load_module("require_offline", ROOT / "runtime/require_offline.py")
+    monkeypatch.setattr(guard, "Path", lambda _: tmp_path)
+    for name, flags in (("lo", "0x9"), ("tunl0", "0x80"), ("ip6tnl0", "0x80")):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "flags").write_text(flags)
+    guard.require_offline()
+    (tmp_path / "eth0").mkdir()
+    (tmp_path / "eth0/flags").write_text("0x1003")
+    with pytest.raises(RuntimeError, match="eth0"):
+        guard.require_offline()

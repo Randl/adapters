@@ -31,6 +31,30 @@ specified item or fluid production rate.
 
 The original PR records the review discussion and earlier gameplay checks. [Harbor PR 3104](https://github.com/harbor-framework/harbor/pull/3104)
 
+## Docker Desktop on macOS
+
+For the supplied iron ore oracle, nop, and agents that call the model from
+the host, generate a separate dataset with static Docker isolation.
+
+```bash
+uv run --project src/fle fle --network-profile docker-offline \
+  --output-dir datasets/fle-offline --task-ids iron_ore_throughput
+uvx --from 'harbor>=0.30.0' harbor trial start -p datasets/fle-offline/iron-ore-throughput -a oracle
+uvx --from 'harbor>=0.30.0' harbor trial start -p datasets/fle-offline/iron-ore-throughput -a nop
+```
+
+Use the Docker backend with Compose v2 and amd64 emulation enabled on Apple
+Silicon. Image builds still need network access. During trials, Compose sets
+`network_mode: none` on both the agent and the separate verifier. Both check
+for active external interfaces at startup. The agent uses the read-only
+socket mount. Only the bridge and Factorio join the internal simulation network.
+This profile avoids Harbor's dynamic egress filtering on Docker Desktop.
+
+Codex and Claude Code need installation and model access inside the container.
+Use the default `--network-profile harbor` on a supported Linux Docker engine
+for those agents. Use a fresh output directory when changing profiles, or
+regenerate managed tasks with `--overwrite`.
+
 ## Generated Task Structure
 
 ```text
@@ -182,12 +206,13 @@ execution and require live parity scrutiny. See the parity checks in
 ## Installation / Prerequisites
 
 Use Python 3.12+, Git, uv, Harbor 0.30.0 or newer and Docker Compose v2.
-Install Harbor with `uv tool install 'harbor>=0.30.0'`. Use Linux Docker with
-Harbor egress control and a kernel supporting `CONFIG_NFT_FIB_INET`. Setup
+Install Harbor with `uv tool install 'harbor>=0.30.0'`. The default profile uses
+Linux Docker with Harbor egress control and a kernel supporting
+`CONFIG_NFT_FIB_INET`. Setup
 can install CLI agents over the public network. During execution Harbor allows
 only the detected API-key inference host. For other providers or auth methods,
 `--allow-agent-host` replaces detection, so include every required host.
-Linux amd64 is the supported gameplay platform. Cold builds require registry
+Factorio uses a Linux amd64 image. Cold builds require registry
 and package access. Each trial runs three services; start with concurrency one.
 Only model runs require provider credentials. The generator needs no FLE
 installation, running game or credentials.

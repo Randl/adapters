@@ -8,6 +8,7 @@ authors = [{ name = "Jack Hopkins" }, { name = "Mart Bakler" }, { name = "Neel K
 keywords = ["factorio", "automation", "throughput", "python"]
 
 [metadata]
+network_profile = "{{network_profile}}"
 upstream_task_key = "{{task_key}}"
 upstream_commit = "{{upstream_commit}}"
 throughput_entity = "{{throughput_entity}}"
@@ -19,8 +20,7 @@ trajectory_length = {{trajectory_length}}
 seed = {{seed}}
 
 [agent]
-network_mode = "allowlist"
-allowed_hosts = []
+{{agent_policy}}
 user = "agent"
 timeout_sec = 14400
 
@@ -35,7 +35,7 @@ command = "python3 /opt/bridge/collect.py"
 timeout_sec = 900
 
 [verifier.environment]
-network_mode = "no-network"
+{{verifier_policy}}
 cpus = 1
 memory_mb = 512
 storage_mb = 2048
